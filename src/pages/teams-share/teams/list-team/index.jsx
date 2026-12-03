@@ -16,9 +16,17 @@ const Page = () => {
     syncTitle: "Sync Teams Report",
     allowToggle: true,
     defaultCached: false,
+    serverPagination: true,
   });
 
   const actions = [
+    {
+      label: "View Team",
+      link: "/identity/administration/groups/group/team?groupId=[id]",
+      multiPost: false,
+      color: "info",
+      icon: <CippIcons.EyeIcon />,
+    },
     {
       label: "Edit Group",
       link: "/identity/administration/groups/edit?groupId=[id]&groupType=Microsoft 365",
@@ -47,6 +55,8 @@ const Page = () => {
       <CippTablePage
         title={pageTitle}
         apiUrl={reportDB.resolvedApiUrl}
+        apiData={reportDB.resolvedApiData}
+        apiDataKey={reportDB.apiDataKey}
         queryKey={reportDB.resolvedQueryKey}
         actions={actions}
         simpleColumns={[
@@ -73,6 +83,6 @@ const Page = () => {
   );
 };
 
-Page.getLayout = (page) => <DashboardLayout allTenantsSupport={true}>{page}</DashboardLayout>;
+Page.getLayout = (page) => <DashboardLayout tenantGroupSupport={true} allTenantsSupport={true}>{page}</DashboardLayout>;
 
 export default Page;

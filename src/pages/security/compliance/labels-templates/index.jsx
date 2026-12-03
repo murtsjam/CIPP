@@ -76,12 +76,13 @@ const Page = () => {
       "Comment",
       "ContentType",
       "EncryptionEnabled",
+      "Priority",
       "GUID",
     ],
     actions: actions,
   };
 
-  const simpleColumns = ["DisplayName", "Name", "Comment", "ContentType", "EncryptionEnabled", "GUID"];
+  const simpleColumns = ["DisplayName", "Name", "Comment", "ContentType", "EncryptionEnabled", "Priority", "GUID"];
 
   return (
     <CippTablePage
@@ -110,5 +111,5 @@ const Page = () => {
   );
 };
 
-Page.getLayout = (page) => <DashboardLayout>{page}</DashboardLayout>;
+Page.getLayout = (page) => <DashboardLayout usesTenant={false}>{page}</DashboardLayout>;
 export default Page;

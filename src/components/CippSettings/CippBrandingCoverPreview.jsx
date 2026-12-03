@@ -6,8 +6,10 @@ import {
   SAMPLE_BEC,
   SAMPLE_LICENSING,
   SAMPLE_MAIL_FLOW,
+  SAMPLE_NHI,
   SAMPLE_PERMISSIONS,
   SAMPLE_SHARING,
+  SAMPLE_STORAGE,
   SAMPLE_TENANT_NAME,
 } from "../CippPdf/previewSampleData";
 
@@ -15,13 +17,21 @@ import {
 // preview renders server-side, not a second set invented here. They used to disagree — the mock
 // named "Jane Doe" while the real preview of the same report named "Sample User" — which makes the
 // two previews look like different reports rather than two views of one.
-const SAMPLE_ANALYSIS_DATE = new Date(SAMPLE_BEC.becData.ExtractedAt).toLocaleString("en-US", {
+const ANALYSIS_DATE_FORMAT = {
   year: "numeric",
   month: "short",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
-});
+};
+const SAMPLE_ANALYSIS_DATE = new Date(SAMPLE_BEC.becData.ExtractedAt).toLocaleString(
+  "en-US",
+  ANALYSIS_DATE_FORMAT
+);
+const SAMPLE_NHI_ANALYSIS_DATE = new Date(SAMPLE_NHI.extractedAt).toLocaleString(
+  "en-US",
+  ANALYSIS_DATE_FORMAT
+);
 
 const SAMPLE_MAIL_FLOW_TOTAL = Object.values(SAMPLE_MAIL_FLOW.totals).reduce((a, b) => a + b, 0);
 
@@ -105,6 +115,34 @@ export const REPORT_COVER_PRESETS = [
     footer: "Confidential & Proprietary - For Internal Use Only",
   },
   {
+    // The NHI compromise report: one app or managed identity, named on the cover in place of the tenant.
+    id: "nhi",
+    label: "NHI Compromise Report",
+    reportName: "NHI Compromise Report",
+    coverLabel: "Security Incident Report",
+    title: "App Compromise",
+    accent: "Analysis",
+    subtitle: `Non-Human Identity Investigation Report for ${SAMPLE_TENANT_NAME}`,
+    metaPrimary: SAMPLE_NHI.displayName,
+    metaSecondary: `Application ID ${SAMPLE_NHI.appId}`,
+    metaTertiary: `Analysis Date: ${SAMPLE_NHI_ANALYSIS_DATE}`,
+    footer: "Confidential & Proprietary - For Internal Use Only",
+  },
+  {
+    // The C-suite summary of the same NHI case: the cover and executive summary only.
+    id: "nhiSummary",
+    label: "NHI C-Suite Summary",
+    reportName: "NHI Executive Summary",
+    coverLabel: "Security Incident Report",
+    title: "App Compromise",
+    accent: "Summary",
+    subtitle: `Executive summary of the non-human identity investigation for ${SAMPLE_TENANT_NAME}`,
+    metaPrimary: SAMPLE_NHI.displayName,
+    metaSecondary: `Application ID ${SAMPLE_NHI.appId}`,
+    metaTertiary: `Analysis Date: ${SAMPLE_NHI_ANALYSIS_DATE}`,
+    footer: "Confidential & Proprietary - For Internal Use Only",
+  },
+  {
     id: "sharing",
     label: "Sharing Report",
     reportName: "Sharing Report",
@@ -148,6 +186,19 @@ export const REPORT_COVER_PRESETS = [
     footer: "Confidential — For Internal Use Only",
   },
   {
+    id: "storage",
+    label: "Storage Report",
+    reportName: "Storage Report",
+    coverLabel: "Storage Review",
+    title: "Storage",
+    accent: "Report",
+    subtitle:
+      "Where SharePoint and OneDrive storage is used, how much of it is old file versions, and what can be reclaimed.",
+    metaPrimary: SAMPLE_TENANT_NAME,
+    metaSecondary: `${SAMPLE_STORAGE.sharePointGb}.00 GB SharePoint · ${SAMPLE_STORAGE.teamsGb}.00 GB Teams · ${SAMPLE_STORAGE.oneDriveGb}.00 GB OneDrive`,
+    footer: "Confidential — For Internal Use Only",
+  },
+  {
     id: "licensing",
     label: "Licensing Report",
     reportName: "Licensing Report",
@@ -174,6 +225,18 @@ export const REPORT_COVER_PRESETS = [
     metaPrimary: SAMPLE_TENANT_NAME,
     metaSecondary: null,
     footer: "Confidential & Proprietary",
+  },
+  {
+    id: "domain",
+    label: "Domain Security Report",
+    reportName: "Domain Security Assessment",
+    coverLabel: "Domain Security Assessment",
+    title: "Domain Security",
+    accent: "Assessment",
+    subtitle: "Email security and DNS health across every domain.",
+    metaPrimary: SAMPLE_TENANT_NAME,
+    metaSecondary: null,
+    footer: "Point-in-time assessment of public DNS records",
   },
   {
     // Last: this one has no fixed content of its own — it renders whatever an operator assembles in
@@ -211,6 +274,7 @@ const CippBrandingCoverPreview = ({
   coverImage,
   coverImageId,
   coverStock,
+  coverFade = true,
   reportType = "executive",
 }) => {
   const theme = createReportTheme({
@@ -273,7 +337,7 @@ const CippBrandingCoverPreview = ({
             width: "100%",
             height: "100%",
             objectFit: "cover",
-            opacity: 0.5,
+            opacity: coverFade ? 0.5 : 1,
             pointerEvents: "none",
           }}
         />

@@ -116,11 +116,13 @@ const initialSettings = {
   showDevtools: false,
   showAdvancedTools: false,
   persistFilters: false,
+  showTenantNames: false,
   lastUsedFilters: {},
   breadcrumbMode: "hierarchical",
   bookmarkSidebar: true,
   bookmarkPopover: false,
   compactNav: false,
+  showRecentTenants: true,
   // 'auto' = card list below the md breakpoint, classic table at or above it.
   // 'cards' / 'table' force one presentation everywhere (per-device escape hatch).
   tableViewMode: "auto",

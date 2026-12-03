@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { CippIcons } from '../../utils/icon-registry'
 import {
   Accordion,
@@ -9,6 +9,8 @@ import {
   Chip,
   Divider,
   IconButton,
+  Menu,
+  MenuItem,
   Stack,
   Tooltip,
   Typography,
@@ -70,9 +72,15 @@ export const CippBaselineStandardItem = ({
   expanded,
   onToggle,
   onRemove,
+  onAddInstance,
+  onMove,
+  moveTargets = [],
+  // { onOpen(instanceKey, mode), blockedReason } when the standard can go to another saved baseline.
+  otherBaseline,
   instanceId,
   savedConfig,
 }) => {
+  const [moveAnchor, setMoveAnchor] = useState(null)
   // Multi-instance standards use 'Name#<id>' keys so each instance keeps its own config.
   // Legacy keys were positional counters; new ones are opaque ids - only number the
   // legacy ones, the id itself means nothing to a user.
@@ -100,11 +108,17 @@ export const CippBaselineStandardItem = ({
   // The license catalog loads as an async chunk; this re-renders once it lands so
   // the required-license chip shows friendly names instead of service plan codes.
   useM365Licenses()
-  const requiredLicenseNames = [
-    ...new Set(
-      (standard.requiredCapabilities ?? []).map(getServicePlanFriendlyName)
-    ),
-  ]
+  // Nested requiredCapabilities are AND-ed groups of any-of plans.
+  const requiredCapabilities = standard.requiredCapabilities ?? []
+  const requiredLicenseGroups = (
+    requiredCapabilities.some(Array.isArray)
+      ? requiredCapabilities
+      : [requiredCapabilities]
+  )
+    .map((group) =>
+      [...new Set(group.map(getServicePlanFriendlyName))].join(' or ')
+    )
+    .filter(Boolean)
 
   // Seed the action posture: saved configuration (editing an existing baseline) wins,
   // then the defaults for a freshly added standard - report only, never auto-remediate,
@@ -252,6 +266,79 @@ export const CippBaselineStandardItem = ({
                 />
               </Tooltip>
             )}
+            {standard.multiple === true && onAddInstance && (
+              <Tooltip title={`Add another ${standard.label} to this stage`}>
+                <IconButton
+                  size="small"
+                  aria-label={`Add another ${standard.label}`}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onAddInstance(standard.name)
+                  }}
+                >
+                  <CippIcons.Add fontSize="small" />
+                </IconButton>
+              </Tooltip>
+            )}
+            {((onMove && moveTargets.length > 0) || otherBaseline) && (
+              <>
+                <Tooltip title="Move or copy...">
+                  <IconButton
+                    size="small"
+                    aria-label="Move or copy"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setMoveAnchor(event.currentTarget)
+                    }}
+                  >
+                    <CippIcons.SwapHoriz fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+                {/* The menu portals out but still bubbles through the summary, which would toggle the accordion. */}
+                <Menu
+                  anchorEl={moveAnchor}
+                  open={Boolean(moveAnchor)}
+                  onClose={() => setMoveAnchor(null)}
+                  onClick={(event) => event.stopPropagation()}
+                >
+                  {(onMove ? moveTargets : []).map((target) => (
+                    <MenuItem
+                      key={target.index}
+                      disabled={target.disabled}
+                      onClick={() => {
+                        setMoveAnchor(null)
+                        onMove(fieldBase, target.index)
+                      }}
+                    >
+                      {target.disabled
+                        ? `${target.label} (already in this stage)`
+                        : target.label}
+                    </MenuItem>
+                  ))}
+                  {otherBaseline && onMove && moveTargets.length > 0 && <Divider />}
+                  {otherBaseline &&
+                    [
+                      { mode: 'move', label: 'Move to another baseline...' },
+                      { mode: 'copy', label: 'Copy to another baseline...' },
+                    ].map(({ mode, label }) => (
+                      // A disabled item ignores the pointer, so the span carries the tooltip.
+                      <Tooltip key={mode} title={otherBaseline.blockedReason ?? ''}>
+                        <span>
+                          <MenuItem
+                            disabled={Boolean(otherBaseline.blockedReason)}
+                            onClick={() => {
+                              setMoveAnchor(null)
+                              otherBaseline.onOpen(fieldBase, mode)
+                            }}
+                          >
+                            {label}
+                          </MenuItem>
+                        </span>
+                      </Tooltip>
+                    ))}
+                </Menu>
+              </>
+            )}
             <Tooltip title="Remove from this stage">
               <IconButton
                 size="small"
@@ -288,15 +375,15 @@ export const CippBaselineStandardItem = ({
             {(standard.tag ?? []).map((tag) => (
               <Chip key={tag} variant="outlined" size="small" label={tag} />
             ))}
-            {requiredLicenseNames.length > 0 && (
+            {requiredLicenseGroups.length > 0 && (
               <Tooltip
-                title={`Tenants without one of these licenses are excluded from scoring for this standard (${(standard.requiredCapabilities ?? []).join(', ')})`}
+                title={`Tenants without these licenses are excluded from scoring for this standard (${requiredCapabilities.flat().join(', ')})`}
               >
                 <Chip
                   variant="outlined"
                   size="small"
                   color="warning"
-                  label={`Requires: ${requiredLicenseNames.join(' or ')}`}
+                  label={`Requires: ${requiredLicenseGroups.join(' and ')}`}
                 />
               </Tooltip>
             )}

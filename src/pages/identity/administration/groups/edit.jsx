@@ -14,6 +14,98 @@ import { CippFormContactSelector } from "../../../../components/CippComponents/C
 import { CippDataTable } from "../../../../components/CippTable/CippDataTable";
 import { CippFormLicenseSelector } from '../../../../components/CippComponents/CippFormLicenseSelector'
 import { getCippLicenseTranslation } from '../../../../utils/get-cipp-license-translation'
+import { CippApiDialog } from '../../../../components/CippComponents/CippApiDialog'
+import CippAliasDialog from '../../../../components/CippComponents/CippAliasDialog'
+import { useDialog } from '../../../../hooks/use-dialog'
+import { CippIcons } from '../../../../utils/icon-registry'
+
+const memberTypes = {
+  '#microsoft.graph.group': 'Group',
+  '#microsoft.graph.device': 'Device',
+  '#microsoft.graph.orgContact': 'Contact',
+  '#microsoft.graph.servicePrincipal': 'Service Principal',
+}
+const memberType = (member) => memberTypes[member?.['@odata.type']] ?? 'Member'
+
+// Address changes apply immediately through row actions rather than on Submit, so the list loads
+// under its own query key: refetching the page's ListGroups query resets the form and would
+// discard whatever else the operator has edited but not yet saved.
+const GroupEmailAddresses = ({ groupId, groupType, groupName, tenantFilter }) => {
+  const aliasDialog = useDialog()
+  const queryKey = `GroupEmailAddresses-${tenantFilter}-${groupId}`
+  const addresses = ApiGetCall({
+    url: `/api/ListGroups?groupID=${groupId}&tenantFilter=${tenantFilter}&groupType=${groupType}`,
+    queryKey,
+  })
+  // Exchange marks the primary address with an upper-case SMTP: prefix and aliases with smtp:
+  const rows = (addresses.data?.emailAddresses ?? [])
+    .filter((address) => /^smtp:/i.test(address))
+    .map((address) => ({
+      Address: address.slice(5),
+      Type: address.startsWith('SMTP:') ? 'Primary' : 'Alias',
+    }))
+    .sort((a, b) => (a.Type === b.Type ? 0 : a.Type === 'Primary' ? -1 : 1))
+
+  const group = { groupId, groupType, groupName, tenantFilter }
+  const api = { type: 'POST', url: '/api/EditGroup', multiPost: false, relatedQueryKeys: [queryKey] }
+  const actions = [
+    {
+      ...api,
+      label: 'Make Primary',
+      icon: <CippIcons.Star />,
+      data: { ...group, PrimarySmtpAddress: 'Address' },
+      confirmText:
+        'Make [Address] the primary email address of this group? The current primary address is kept as an alias.',
+      condition: (row) => row?.Type === 'Alias',
+    },
+    {
+      ...api,
+      label: 'Remove Alias',
+      icon: <CippIcons.Delete />,
+      data: { ...group, RemovedAliases: 'Address' },
+      confirmText: 'Remove the alias [Address] from this group?',
+      condition: (row) => row?.Type === 'Alias',
+    },
+  ]
+
+  return (
+    <>
+      <CippDataTable
+        title="Email Addresses"
+        data={rows}
+        isFetching={addresses.isFetching}
+        simpleColumns={['Address', 'Type']}
+        actions={actions}
+        refreshFunction={addresses.refetch}
+        cardButton={
+          <Button
+            startIcon={<CippIcons.AlternateEmail />}
+            onClick={() => aliasDialog.handleOpen()}
+            variant="outlined"
+            size="small"
+          >
+            Add Alias
+          </Button>
+        }
+      />
+      <CippApiDialog
+        createDialog={aliasDialog}
+        title="Add Aliases"
+        row={group}
+        api={{
+          ...api,
+          confirmText: 'Add the specified aliases to this group?',
+          customDataformatter: (row, action, formData) => ({
+            ...group,
+            AddedAliases: formData?.AddedAliases ?? [],
+          }),
+        }}
+      >
+        {({ formHook }) => <CippAliasDialog formHook={formHook} target="group" />}
+      </CippApiDialog>
+    </>
+  )
+}
 
 const EditGroup = () => {
   const router = useRouter()
@@ -25,7 +117,7 @@ const EditGroup = () => {
   const tenantFilter = useSettings().currentTenant
 
   const groupInfo = ApiGetCall({
-    url: `/api/ListGroups?groupID=${groupId}&tenantFilter=${tenantFilter}&members=true&owners=true&groupType=${groupType}`,
+    url: `/api/ListGroups?groupID=${groupId}&tenantFilter=${tenantFilter}&members=true&owners=true&sendPermissions=true&groupType=${groupType}`,
     queryKey: `ListGroups-${groupId}`,
     waiting: groupIdReady,
   })
@@ -48,8 +140,13 @@ const EditGroup = () => {
       AddContact: [],
       RemoveContact: [],
       AddDevice: [],
+      RemoveDevice: [],
       AddLicenses: [],
       RemoveLicenses: [],
+      AddSendAs: [],
+      RemoveSendAs: [],
+      AddSendOnBehalf: [],
+      RemoveSendOnBehalf: [],
       visibility: 'Public',
     },
   })
@@ -66,7 +163,7 @@ const EditGroup = () => {
             displayName: o.displayName,
           })) || []),
           ...(groupInfo.data?.members?.map((m) => ({
-            type: m?.['@odata.type'] === '#microsoft.graph.orgContact' ? 'Contact' : 'Member',
+            type: memberType(m),
             userPrincipalName: m.userPrincipalName ?? m.mail,
             displayName: m.displayName,
           })) || []),
@@ -115,8 +212,13 @@ const EditGroup = () => {
           AddContact: [],
           RemoveContact: [],
           AddDevice: [],
+          RemoveDevice: [],
           AddLicenses: [],
           RemoveLicenses: [],
+          AddSendAs: [],
+          RemoveSendAs: [],
+          AddSendOnBehalf: [],
+          RemoveSendOnBehalf: [],
         }
 
         // Store initial values for comparison
@@ -380,24 +482,25 @@ const EditGroup = () => {
                   disabled={groupInfo.isFetching}
                   options={
                     groupInfo.data?.members
-                      ?.filter((m) => m?.["@odata.type"] !== "#microsoft.graph.orgContact")
+                      ?.filter((m) => !['Contact', 'Device'].includes(memberType(m)))
                       ?.map((m) => {
-                        const groupType = m.mailEnabled && !m.securityEnabled
-                          ? "Distribution Group"
-                          : m.mailEnabled && m.securityEnabled
-                          ? "Mail-Enabled Security Group"
-                          : "Security Group";
+                        const type =
+                          memberType(m) !== 'Group'
+                            ? memberType(m)
+                            : m.mailEnabled && !m.securityEnabled
+                              ? 'Distribution Group'
+                              : m.mailEnabled && m.securityEnabled
+                                ? 'Mail-Enabled Security Group'
+                                : 'Security Group'
                         return {
-                          label: m.userPrincipalName
-                            ? `${m.displayName} (${m.userPrincipalName})`
-                            : `${m.displayName} (${groupType})`,
+                          label: `${m.displayName} (${m.userPrincipalName || type})`,
                           value: m.id,
                           addedFields: {
                             userPrincipalName: m.userPrincipalName,
                             displayName: m.displayName,
                             id: m.id,
                           },
-                        };
+                        }
                       }) || []
                   }
                   sortOptions={true}
@@ -449,6 +552,136 @@ const EditGroup = () => {
                   sortOptions={true}
                 />
               </Grid>
+
+              {groupType !== 'Distribution List' && groupType !== 'Mail-Enabled Security' && (
+                <Grid size={{ xs: 12 }}>
+                  <CippFormComponent
+                    type="autoComplete"
+                    name="RemoveDevice"
+                    label="Remove Devices"
+                    formControl={formControl}
+                    multiple={true}
+                    creatable={false}
+                    isFetching={groupInfo.isFetching}
+                    disabled={groupInfo.isFetching}
+                    options={
+                      groupInfo.data?.members
+                        ?.filter((m) => memberType(m) === 'Device')
+                        ?.map((m) => ({
+                          label: m.operatingSystem
+                            ? `${m.displayName} (${m.operatingSystem})`
+                            : m.displayName,
+                          value: m.id,
+                          addedFields: { displayName: m.displayName },
+                        })) || []
+                    }
+                    sortOptions={true}
+                  />
+                </Grid>
+              )}
+
+              {['Distribution List', 'Mail-Enabled Security', 'Microsoft 365'].includes(groupType) && (
+                <>
+                  <Grid size={{ xs: 12 }}>
+                    <Divider sx={{ my: 2 }} />
+                    <Typography variant="h6">Send Permissions</Typography>
+                  </Grid>
+
+                  <Grid size={{ md: 6, xs: 12 }}>
+                    <CippFormUserSelector
+                      formControl={formControl}
+                      name="AddSendAs"
+                      label="Add Send As"
+                      multiple={true}
+                      isFetching={groupInfo.isFetching}
+                      disabled={groupInfo.isFetching}
+                      addedField={{
+                        id: 'id',
+                        displayName: 'displayName',
+                        userPrincipalName: 'userPrincipalName',
+                      }}
+                      dataFilter={(option) =>
+                        !groupInfo.data?.sendAs?.some(
+                          (p) =>
+                            p.Trustee?.toLowerCase() ===
+                            option.addedFields?.userPrincipalName?.toLowerCase()
+                        )
+                      }
+                    />
+                  </Grid>
+
+                  <Grid size={{ md: 6, xs: 12 }}>
+                    <CippFormComponent
+                      type="autoComplete"
+                      name="RemoveSendAs"
+                      label="Remove Send As"
+                      formControl={formControl}
+                      multiple={true}
+                      creatable={false}
+                      isFetching={groupInfo.isFetching}
+                      disabled={groupInfo.isFetching}
+                      options={
+                        groupInfo.data?.sendAs?.map((p) => ({
+                          label: p.Trustee,
+                          value: p.Trustee,
+                        })) || []
+                      }
+                      sortOptions={true}
+                    />
+                  </Grid>
+
+                  <Grid size={{ md: 6, xs: 12 }}>
+                    <CippFormUserSelector
+                      formControl={formControl}
+                      name="AddSendOnBehalf"
+                      label="Add Send on Behalf"
+                      multiple={true}
+                      isFetching={groupInfo.isFetching}
+                      disabled={groupInfo.isFetching}
+                      addedField={{
+                        id: 'id',
+                        displayName: 'displayName',
+                        userPrincipalName: 'userPrincipalName',
+                      }}
+                      dataFilter={(option) =>
+                        !groupInfo.data?.sendOnBehalf?.some((p) => p.id === option.value)
+                      }
+                    />
+                  </Grid>
+
+                  <Grid size={{ md: 6, xs: 12 }}>
+                    <CippFormComponent
+                      type="autoComplete"
+                      name="RemoveSendOnBehalf"
+                      label="Remove Send on Behalf"
+                      formControl={formControl}
+                      multiple={true}
+                      creatable={false}
+                      isFetching={groupInfo.isFetching}
+                      disabled={groupInfo.isFetching}
+                      options={
+                        groupInfo.data?.sendOnBehalf?.map((p) => ({
+                          label: `${p.displayName} (${p.userPrincipalName ?? p.mail})`,
+                          value: p.userPrincipalName ?? p.mail ?? p.id,
+                        })) || []
+                      }
+                      sortOptions={true}
+                    />
+                  </Grid>
+                </>
+              )}
+
+              {['Distribution List', 'Mail-Enabled Security', 'Microsoft 365'].includes(groupType) && (
+                <Grid size={{ xs: 12 }}>
+                  <Divider sx={{ my: 2 }} />
+                  <GroupEmailAddresses
+                    groupId={groupId}
+                    groupType={groupType}
+                    groupName={groupInfo.data?.groupInfo?.displayName}
+                    tenantFilter={tenantFilter}
+                  />
+                </Grid>
+              )}
 
               <Grid size={{ xs: 12 }}>
                 <Divider sx={{ my: 2 }} />
@@ -523,7 +756,7 @@ const EditGroup = () => {
                 </Grid>
               )}
 
-              {groupType === 'Security' && !groupInfo.data?.groupInfo?.onPremisesSyncEnabled && (
+              {groupInfo.data?.groupInfo?.securityEnabled && (
                 <>
                   <Grid size={{ xs: 12 }}>
                     <Typography variant="h6">Licenses</Typography>
@@ -591,6 +824,6 @@ const EditGroup = () => {
   );
 }
 
-EditGroup.getLayout = (page) => <DashboardLayout>{page}</DashboardLayout>
+EditGroup.getLayout = (page) => <DashboardLayout usesTenant={false}>{page}</DashboardLayout>
 
 export default EditGroup

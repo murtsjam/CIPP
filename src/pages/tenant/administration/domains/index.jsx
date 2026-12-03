@@ -8,8 +8,11 @@ import { Box, Typography, Divider } from "@mui/material";
 import { Stack } from "@mui/system";
 import { CippPropertyList } from "../../../../components/CippComponents/CippPropertyList";
 import { getCippFormatting } from "../../../../utils/get-cipp-formatting";
+import { usePermissions } from "../../../../hooks/use-permissions.js";
 
 const Page = () => {
+  const { checkPermissions } = usePermissions();
+  const canMigrate = checkPermissions(["Tenant.DomainMigration.ReadWrite"]);
   const pageTitle = "Domains";
   const apiUrl = "/api/ListGraphRequest";
 
@@ -102,6 +105,12 @@ const Page = () => {
           hideBulk: true,
         },
         {
+          label: "Move users to this domain",
+          link: "/tenant/tools/domain-migration?targetDomain=[id]",
+          icon: <CippIcons.SwapHoriz />,
+          condition: (row) => canMigrate && row.isVerified,
+        },
+        {
           label: "Delete Domain",
           condition: (row) => !row.isDefault && !row.isInitial,
           type: "POST",
@@ -118,6 +127,6 @@ const Page = () => {
 };
 
 // Adding the layout for the dashboard
-Page.getLayout = (page) => <DashboardLayout>{page}</DashboardLayout>;
+Page.getLayout = (page) => <DashboardLayout tenantGroupSupport={true}>{page}</DashboardLayout>;
 
 export default Page;

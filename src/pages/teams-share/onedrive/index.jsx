@@ -5,12 +5,15 @@ import { useCippReportDB } from '../../../components/CippComponents/CippReportDB
 import { useSettings } from '../../../hooks/use-settings'
 import { usePermissions } from '../../../hooks/use-permissions'
 import { CippEditSitePropertiesForm } from '../../../components/CippComponents/CippEditSitePropertiesForm'
+import { isMultiTenant, tenantScope } from '../../../utils/tenant-selection'
+import { oneDriveCopyConfirmText, oneDriveCopyFields } from '../../../utils/onedrive-copy-fields'
 
 const Page = () => {
   const pageTitle = 'OneDrive'
   const tenantFilter = useSettings().currentTenant
   const { checkPermissions } = usePermissions()
   const canWriteSite = checkPermissions(['Sharepoint.Site.ReadWrite'])
+  const canCopyOneDrive = checkPermissions(['Identity.OneDrive.ReadWrite'])
   const reportDB = useCippReportDB({
     apiUrl: '/api/ListSites?type=OneDriveUsageAccount',
     queryKey: 'ListSites-OneDriveUsageAccount',
@@ -20,6 +23,7 @@ const Page = () => {
     allowToggle: true,
     defaultCached: false,
     allowAllTenantSync: true,
+    serverPagination: true,
   })
 
   const actions = [
@@ -117,7 +121,7 @@ const Page = () => {
         // applies to every selected row.
         const formatRow = (siteRow) => {
           const payload = {
-            tenantFilter: siteRow.Tenant ?? tenantFilter,
+            ...tenantScope(siteRow.Tenant ?? tenantFilter),
             SiteUrl: siteRow.webUrl,
             Title: formData.Title,
             SharingCapability: v(formData.SharingCapability),
@@ -162,6 +166,18 @@ const Page = () => {
       allowResubmit: true,
     },
     {
+      label: 'Copy OneDrive',
+      type: 'POST',
+      icon: <CippIcons.FileCopy />,
+      url: '/api/ExecOneDriveCopyToUser',
+      data: { leaver: 'ownerPrincipalName' },
+      fields: oneDriveCopyFields,
+      confirmText: oneDriveCopyConfirmText,
+      condition: () => canCopyOneDrive && !isMultiTenant(tenantFilter),
+      relatedQueryKeys: ['ListOneDriveCopyToUser*'],
+      multiPost: false,
+    },
+    {
       label: 'Reactivate Archived OneDrive',
       type: 'POST',
       icon: <CippIcons.Unarchive />,
@@ -178,7 +194,7 @@ const Page = () => {
       // request per row.
       customDataformatter: (row) => {
         const formatRow = (siteRow) => ({
-          tenantFilter: siteRow.Tenant ?? tenantFilter,
+          ...tenantScope(siteRow.Tenant ?? tenantFilter),
           SiteUrl: siteRow.webUrl,
           SiteId: siteRow.siteId,
           WebId: siteRow.webId,
@@ -209,6 +225,7 @@ const Page = () => {
         title={pageTitle}
         apiUrl={reportDB.resolvedApiUrl}
         apiData={reportDB.resolvedApiData}
+        apiDataKey={reportDB.apiDataKey}
         queryKey={reportDB.resolvedQueryKey}
         actions={actions}
         simpleColumns={simpleColumns}
@@ -219,6 +236,6 @@ const Page = () => {
   )
 }
 
-Page.getLayout = (page) => <DashboardLayout allTenantsSupport={true}>{page}</DashboardLayout>
+Page.getLayout = (page) => <DashboardLayout tenantGroupSupport={true} allTenantsSupport={true}>{page}</DashboardLayout>
 
 export default Page

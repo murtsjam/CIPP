@@ -3,6 +3,8 @@ import { CippIcons } from '../utils/icon-registry'
 import { mkConfig, generateCsv, download } from 'export-to-csv'
 import { getCippFormatting } from '../utils/get-cipp-formatting'
 import { SKIP_RECURSION_KEYS } from '../utils/skip-recursion-keys'
+import { isTenantColumn } from '../utils/tenant-display-names'
+import { sortColumnsByScreenOrder } from '../utils/table-column-order'
 const csvConfig = mkConfig({
   fieldSeparator: ',',
   decimalSeparator: '.',
@@ -57,12 +59,17 @@ export const exportRowsToCsv = ({
   reportName = 'Export',
   columnVisibility = {},
 }) => {
-  if (!rows.length || !columns.length) {
+  if (!rows.length) {
     return
   }
 
   const rowData = rows.map((row) => flattenObject(row.original ?? row))
-  const columnKeys = columns.filter((c) => columnVisibility[c.id]).map((c) => c.id)
+  // Without table columns (a page that is not a table), every field is exported
+  const columnKeys = columns.length
+    ? sortColumnsByScreenOrder(rows, columns)
+        .filter((c) => columnVisibility[c.id])
+        .map((c) => c.id)
+    : [...new Set(rowData.flatMap((row) => Object.keys(row)))]
 
   const filterRowData = (row, allowedKeys) => {
     const filteredRow = {}
@@ -75,9 +82,14 @@ export const exportRowsToCsv = ({
   const filteredData = rowData.map((row) => filterRowData(row, columnKeys))
 
   // Apply standard CIPP formatting so CSV values match on-screen representations.
-  const formattedData = filteredData.map((row) => {
+  const formattedData = filteredData.map((row, index) => {
     const formattedRow = {}
     columnKeys.forEach((key) => {
+      // A table row resolves tenant columns to names when the table shows them
+      if (isTenantColumn(key) && typeof rows[index].getValue === 'function') {
+        formattedRow[key] = rows[index].getValue(key)
+        return
+      }
       const value = row[key]
       if (typeof value === 'string') {
         formattedRow[key] = value

@@ -50,9 +50,14 @@ vi.mock('next/router', () => ({
 vi.mock('../../../src/hooks/use-permissions', () => ({
   // the page index filters by permission; 'Identity.User.Read' satisfies the config's
   // 'Identity.User.*' requirement so the Users pages exist to be found
-  usePermissions: () => ({ userPermissions: ['Identity.User.Read'], userRoles: ['superadmin'] }),
+  usePermissions: () => ({
+    userPermissions: ['Identity.User.Read', 'CIPP.Extension.Read'],
+    userRoles: ['superadmin'],
+    checkPermissions: () => true,
+  }),
 }))
 
+import '../../mocks/action-modules'
 import { CippUniversalSearchV2 } from '../../../src/components/CippCards/CippUniversalSearchV2'
 
 describe('CippUniversalSearchV2 mobile layout', () => {
@@ -75,7 +80,7 @@ describe('CippUniversalSearchV2 mobile layout', () => {
     const user = userEvent.setup()
     renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Pages" />)
 
-    for (const label of ['Tenants', 'Users', 'Groups', 'Applications', 'Licenses', 'BitLocker', 'Pages']) {
+    for (const label of ['Tenants', 'Users', 'Groups', 'Applications', 'Licenses', 'BitLocker', 'Pages', 'Actions']) {
       expect(screen.getByText(label, { selector: '.MuiChip-label' })).toBeInTheDocument()
     }
 
@@ -180,6 +185,20 @@ describe('CippUniversalSearchV2 keyboard selection', () => {
 
     expect(routerState.push).toHaveBeenCalledTimes(1)
   })
+
+  it('finds an individual integration and opens its configure page', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Pages" />)
+
+    await user.type(screen.getByPlaceholderText(/search pages/i), 'halo psa')
+    expect(await screen.findAllByRole('menuitem')).toHaveLength(1)
+
+    await user.keyboard('{Enter}')
+
+    expect(routerState.push).toHaveBeenCalledWith('/cipp/integrations/configure?id=HaloPSA', undefined, {
+      shallow: true,
+    })
+  })
 })
 
 describe('CippUniversalSearchV2 scope cycling', () => {
@@ -206,16 +225,16 @@ describe('CippUniversalSearchV2 scope cycling', () => {
     expect(screen.getByPlaceholderText(/search users/i)).toHaveValue('john')
   })
 
-  it('wraps from Pages (last) to Tenants (first) and back', async () => {
+  it('wraps from Actions (last) to Tenants (first) and back', async () => {
     const user = userEvent.setup()
-    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Pages" />)
+    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Actions" />)
 
-    await user.click(screen.getByPlaceholderText(/search pages/i))
+    await user.click(screen.getByPlaceholderText(/search actions/i))
     await user.keyboard('{Tab}')
     expect(screen.getByPlaceholderText(/search tenants/i)).toBeInTheDocument()
 
     await user.keyboard('{Shift>}{Tab}{/Shift}')
-    expect(screen.getByPlaceholderText(/search pages/i)).toBeInTheDocument()
+    expect(screen.getByPlaceholderText(/search actions/i)).toBeInTheDocument()
   })
 
   it('shows page results immediately after tabbing into the Pages scope with a term typed', async () => {
@@ -227,6 +246,39 @@ describe('CippUniversalSearchV2 scope cycling', () => {
 
     expect(screen.getByPlaceholderText(/search pages/i)).toHaveValue('vacation')
     expect(await screen.findAllByRole('menuitem')).toHaveLength(1)
+  })
+})
+
+describe('CippUniversalSearchV2 actions scope', () => {
+  beforeEach(() => {
+    layoutState.isMobile = false
+    bookmarkState.bookmarks = []
+    routerState.push = vi.fn()
+  })
+
+  // The user page runs ?action= once a user is picked; no userId in the route means the
+  // page's own picker asks for one, so none is sent. Send MFA Push is on both the User and
+  // Mailbox menus and is listed once, on the parent page.
+  it('opens the user page with the picked action named in the URL', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Actions" />)
+
+    await user.type(screen.getByPlaceholderText(/search actions/i), 'send mfa push')
+    expect(await screen.findAllByRole('menuitem')).toHaveLength(1)
+    await user.keyboard('{Enter}')
+
+    expect(routerState.push).toHaveBeenCalledWith({
+      pathname: '/identity/administration/users/user',
+      query: { action: 'Send MFA Push' },
+    })
+  })
+
+  it('leaves out device actions when Devices is not in the menu for this role', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Actions" />)
+
+    await user.type(screen.getByPlaceholderText(/search actions/i), 'view in intune')
+    expect(await screen.findByText('No results found.')).toBeInTheDocument()
   })
 })
 
@@ -325,7 +377,7 @@ describe('CippUniversalSearchV2 tenant scope', () => {
   it('only enables the tenant and group queries while the Tenants scope is active', async () => {
     apiState.calls = []
     const user = userEvent.setup()
-    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Pages" />)
+    renderWithProviders(<CippUniversalSearchV2 defaultSearchType="Actions" />)
 
     const tenantCalls = () =>
       apiState.calls.filter((c) => c.url === '/api/listTenants' || c.url === '/api/ListTenantGroups')
@@ -333,9 +385,44 @@ describe('CippUniversalSearchV2 tenant scope', () => {
     expect(tenantCalls().every((c) => c.waiting === false)).toBe(true)
 
     apiState.calls = []
-    await user.click(screen.getByPlaceholderText(/search pages/i))
+    await user.click(screen.getByPlaceholderText(/search actions/i))
     await user.keyboard('{Tab}')
     expect(screen.getByPlaceholderText(/search tenants/i)).toBeInTheDocument()
     expect(tenantCalls().some((c) => c.waiting === true)).toBe(true)
+  })
+})
+
+describe('CippUniversalSearchV2 BitLocker scope', () => {
+  beforeEach(() => {
+    layoutState.isMobile = false
+    bookmarkState.bookmarks = []
+    apiState.byUrl = {
+      '/api/ExecBitlockerSearch': {
+        ...idle,
+        isSuccess: true,
+        data: { Results: [{ keyId: 'key-1', deviceId: 'dev-1', deviceName: 'LAPTOP-1' }] },
+      },
+    }
+  })
+
+  // The search dialog closes on confirm and unmounts this component, so the key drawer must be the parent's
+  it('hands the selected key to the parent along with closing the search', async () => {
+    const onBitlockerSelect = vi.fn()
+    const onConfirm = vi.fn()
+    const user = userEvent.setup()
+    renderWithProviders(
+      <CippUniversalSearchV2
+        defaultSearchType="BitLocker"
+        onConfirm={onConfirm}
+        onBitlockerSelect={onBitlockerSelect}
+      />
+    )
+
+    await user.type(screen.getByPlaceholderText(/search bitlocker/i), 'key-1')
+    await user.keyboard('{Enter}')
+    await user.click(await screen.findByText('LAPTOP-1'))
+
+    expect(onBitlockerSelect).toHaveBeenCalledWith({ searchTerm: 'key-1', searchType: 'keyId' })
+    expect(onConfirm).toHaveBeenCalled()
   })
 })

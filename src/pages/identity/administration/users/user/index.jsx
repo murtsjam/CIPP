@@ -153,6 +153,29 @@ const MFA_METHOD_TYPES = {
 const getMethodType = (method) =>
   method['@odata.type']?.split('.').pop() || 'N/A'
 
+// Graph only populates isUsable/methodUsabilityReason on Temporary Access Pass
+// methods. The reason is a PascalCase enum; anything unrecognised falls through
+// as-is so a new value still shows rather than hiding behind "Enabled".
+const METHOD_USABILITY_LABELS = {
+  Expired: 'Expired',
+  NotYetValid: 'Not yet valid',
+  OneTimeUsed: 'Already used',
+  DisabledByPolicy: 'Disabled by policy',
+  EnabledByPolicy: 'Enabled by policy',
+}
+
+const isTemporaryAccessPass = (method) =>
+  getMethodType(method) === 'temporaryAccessPassAuthenticationMethod'
+
+// A TAP carries no expiry field, only start + lifetime, so derive it. Returns null
+// when either half is missing so callers can fall back to the generic subtext.
+const getTapExpiry = (method) => {
+  if (!method.startDateTime || !method.lifetimeInMinutes) return null
+  const start = new Date(method.startDateTime)
+  if (Number.isNaN(start.getTime())) return null
+  return new Date(start.getTime() + method.lifetimeInMinutes * 60 * 1000)
+}
+
 // A method type Graph adds later still renders: raw suffix as label, generic icon.
 const getMethodMeta = (method) =>
   MFA_METHOD_TYPES[getMethodType(method)] ?? {
@@ -264,6 +287,10 @@ const Page = () => {
   const userBulkRequest = ApiPostCall({
     urlFromData: true,
   })
+  // The sign-in log query alone takes 2-25 s, so it gets its own call and the other cards do not wait for it
+  const signInRequest = ApiPostCall({
+    urlFromData: true,
+  })
   const bulkFetchedForId = useRef(null)
 
   const roleAssignments = ApiGetCall({
@@ -290,53 +317,47 @@ const Page = () => {
         method: 'GET',
       },
       {
-        id: 'signInLogs',
-        url: `/auditLogs/signIns?$filter=(userId eq '${userId}')&$top=1`,
-        method: 'GET',
-      },
-      {
         id: 'signInPreferences',
         url: `/users/${userId}/authentication/signInPreferences`,
         method: 'GET',
       },
+      {
+        id: 'managedDevices',
+        url: `/users/${userId}/managedDevices`,
+        method: 'GET',
+      },
     ]
 
-    // Only add managedDevices request if we have the userPrincipalName
-    if (userPrincipalName) {
-      requests.push({
-        id: 'managedDevices',
-        url: `/deviceManagement/managedDevices?$filter=userPrincipalName eq '${userPrincipalName}'`,
-        method: 'GET',
-      })
-    }
-
     bulkFetchedForId.current = userId
+    const tenantFilter = router.query.tenantFilter ?? userSettingsDefaults.currentTenant
     userBulkRequest.mutate({
       url: '/api/ListGraphBulkRequest',
+      data: { Requests: requests, tenantFilter, noPaginateIds: ['signInPreferences'] },
+    })
+    signInRequest.mutate({
+      url: '/api/ListGraphBulkRequest',
       data: {
-        Requests: requests,
-        tenantFilter: router.query.tenantFilter ?? userSettingsDefaults.currentTenant,
-        noPaginateIds: ['signInLogs', 'signInPreferences'],
+        Requests: [
+          {
+            id: 'signInLogs',
+            url: `/auditLogs/signIns?$filter=(userId eq '${userId}')&$top=1`,
+            method: 'GET',
+          },
+        ],
+        tenantFilter,
+        noPaginateIds: ['signInLogs'],
       },
     })
   }
 
   useEffect(() => {
-    if (
-      userId &&
-      userSettingsDefaults.currentTenant &&
-      userRequest.isSuccess &&
-      bulkFetchedForId.current !== userId
-    ) {
+    // Every request is keyed by the user id, so it starts with the page instead of after ListUsers
+    if (userId && userSettingsDefaults.currentTenant && bulkFetchedForId.current !== userId) {
       refreshFunction()
     }
-  }, [
-    userId,
-    userSettingsDefaults.currentTenant,
-    userRequest.isSuccess,
-  ])
+  }, [userId, userSettingsDefaults.currentTenant])
 
-  const bulkData = userBulkRequest?.data?.data ?? []
+  const bulkData = [...(userBulkRequest?.data?.data ?? []), ...(signInRequest?.data?.data ?? [])]
   const signInLogsData = bulkData?.find((item) => item.id === 'signInLogs')
   const userMemberOfData = bulkData?.find((item) => item.id === 'userMemberOf')
   const mfaDevicesData = bulkData?.find((item) => item.id === 'mfaDevices')
@@ -718,21 +739,46 @@ const Page = () => {
         if (systemPreferredTypes.includes(methodType)) {
           statusLabels.push('System-preferred')
         }
+        // isUsable is only ever false on a TAP that has expired, been used up, not
+        // started yet, or been switched off by policy. Trust Graph's verdict for the
+        // status chip; the derived expiry is just for the human-readable subtext.
+        const isUnusable = device.isUsable === false
+        const unusableLabel =
+          METHOD_USABILITY_LABELS[device.methodUsabilityReason] ??
+          device.methodUsabilityReason ??
+          'Not usable'
+        const isTap = isTemporaryAccessPass(device)
+        const tapExpiry = isTap ? getTapExpiry(device) : null
+        let subtext
+        if (tapExpiry) {
+          subtext = `${tapExpiry.getTime() < Date.now() ? 'Expired' : 'Expires'} ${tapExpiry.toLocaleString()}`
+        } else if (device.lastUsedDateTime) {
+          // lastUsedDateTime is beta-only and optional — Graph nulls it for method
+          // types that don't populate it, so keep a fallback.
+          subtext = `Last used ${new Date(device.lastUsedDateTime).toLocaleDateString()}`
+        } else {
+          subtext = 'Last used unknown'
+        }
+        let statusColor = 'success.main'
+        let statusText = 'Enabled'
+        if (isUnusable) {
+          statusColor = 'error.main'
+          statusText = unusableLabel
+        } else if (statusLabels.length > 0) {
+          statusColor = 'primary.main'
+          statusText = statusLabels.join(' · ')
+        } else if (isTap) {
+          statusText = 'Active'
+        }
         return {
           id: index,
           cardLabelBox: {
             cardLabelBoxHeader: meta.icon,
           },
           text: identifier ? `${meta.label} · ${identifier}` : meta.label,
-          // lastUsedDateTime is beta-only and optional — Graph nulls it for method
-          // types that don't populate it, so keep a fallback.
-          subtext: device.lastUsedDateTime
-            ? `Last used ${new Date(device.lastUsedDateTime).toLocaleDateString()}`
-            : 'Last used unknown',
-          statusColor:
-            statusLabels.length > 0 ? 'primary.main' : 'success.main',
-          statusText:
-            statusLabels.length > 0 ? statusLabels.join(' · ') : 'Enabled',
+          subtext,
+          statusColor,
+          statusText,
           // The card id is the collapse key, so the Graph method id travels via selectedMethod.
           cardLabelBoxActions: canWriteUser ? (
             <IconButton
@@ -765,6 +811,34 @@ const Page = () => {
               label: 'Authentication Method',
               value: methodType,
             },
+            ...(isTap
+              ? [
+                  {
+                    label: 'Status',
+                    value: isUnusable ? unusableLabel : 'Active',
+                  },
+                  {
+                    label: 'Valid From',
+                    value: device.startDateTime
+                      ? new Date(device.startDateTime).toLocaleString()
+                      : 'N/A',
+                  },
+                  {
+                    label: 'Expires',
+                    value: tapExpiry ? tapExpiry.toLocaleString() : 'N/A',
+                  },
+                  {
+                    label: 'Lifetime',
+                    value: device.lifetimeInMinutes
+                      ? `${device.lifetimeInMinutes} minutes`
+                      : 'N/A',
+                  },
+                  {
+                    label: 'One-time Use',
+                    value: device.isUsableOnce ? 'Yes' : 'No',
+                  },
+                ]
+              : []),
           ],
         }
       })
@@ -1031,7 +1105,7 @@ const Page = () => {
               <Stack spacing={3}>
                 <Typography variant="h6">Latest Logon</Typography>
                 <CippBannerListCard
-                  isFetching={userBulkRequest.isPending}
+                  isFetching={signInRequest.isPending}
                   items={signInLogItem ? [signInLogItem] : []}
                   isCollapsible={signInLogItem ? true : false}
                 />
@@ -1039,7 +1113,7 @@ const Page = () => {
                   Applied Conditional Access Policies
                 </Typography>
                 <CippBannerListCard
-                  isFetching={userBulkRequest.isPending}
+                  isFetching={signInRequest.isPending}
                   items={conditionalAccessPoliciesItems}
                   isCollapsible={
                     conditionalAccessPoliciesItems.length > 0 ? true : false
@@ -1144,6 +1218,8 @@ const Page = () => {
   );
 }
 
-Page.getLayout = (page) => <DashboardLayout>{page}</DashboardLayout>
+Page.getLayout = (page) => (
+  <DashboardLayout allTenantsSupport={false}>{page}</DashboardLayout>
+)
 
 export default Page

@@ -1,8 +1,9 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { useRouter } from "next/router";
 import PropTypes from "prop-types";
 import {
+  Alert,
   Box,
   Container,
   Divider,
@@ -21,6 +22,7 @@ import { TabNavigationContext, useTabNavigationValue } from "./tab-navigation-co
 import { CippPageActionsFab } from "../components/CippComponents/CippPageActionsFab";
 import { CippTabPicker } from "../components/CippComponents/CippTabPicker";
 import { ApiGetCall } from "../api/ApiCall";
+import { getHiddenPages } from "../utils/filter-menu-items";
 
 export const HeaderedTabbedLayout = (props) => {
   const {
@@ -72,15 +74,7 @@ export const HeaderedTabbedLayout = (props) => {
   });
   const visibleTabs = useMemo(() => {
     if (!featureFlags.isSuccess || !Array.isArray(featureFlags.data)) return tabOptions;
-    const disabledPages = featureFlags.data
-      .filter((flag) => flag.Enabled === false || flag.enabled === false)
-      .flatMap((flag) => flag.Pages || flag.pages || [])
-      .filter((page) => typeof page === "string");
-    const replacedPages = featureFlags.data
-      .filter((flag) => flag.Enabled === true || flag.enabled === true)
-      .flatMap((flag) => flag.HidesPages || flag.hidesPages || [])
-      .filter((page) => typeof page === "string");
-    const hiddenPages = [...disabledPages, ...replacedPages];
+    const hiddenPages = getHiddenPages(featureFlags.data);
     if (hiddenPages.length === 0) return tabOptions;
     return tabOptions.filter((option) => !hiddenPages.includes(option.path));
   }, [tabOptions, featureFlags.isSuccess, featureFlags.data]);
@@ -97,6 +91,30 @@ export const HeaderedTabbedLayout = (props) => {
   // stale-but-present data quite happily; aligning down keeps the two surfaces identical
   // without changing desktop.
   const { visibleActions, isDisabled, dispatch } = actionsDispatch;
+
+  // ?action=<label> (from the Actions scope of universal search) opens that action once the
+  // page's record has loaded. The param is dropped first so a re-render cannot run it twice.
+  // When this record can't take the action, the param stays and a notice says so; picking
+  // another record in the title switcher keeps the param and tries again.
+  const requestedAction = router.query.action;
+  // Some labels have per-platform variants (Wipe Device); take the one this record allows.
+  const requestedMatches =
+    requestedAction && actionsData
+      ? visibleActions.filter((item) => item.label === requestedAction)
+      : [];
+  const requested =
+    requestedMatches.find((item) => !isDisabled(item)) ?? requestedMatches[0];
+  const requestedBlocked = !!requestedAction && !!actionsData && (!requested || isDisabled(requested));
+  const clearRequestedAction = () => {
+    const { action: _drop, ...query } = router.query;
+    router.replace({ pathname: router.pathname, query }, undefined, { shallow: true });
+  };
+  useEffect(() => {
+    if (!requested || isDisabled(requested)) return;
+    clearRequestedAction();
+    dispatch(requested);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedAction, actionsData]);
   const sheetActions = useMemo(
     () =>
       isMobile
@@ -290,6 +308,12 @@ export const HeaderedTabbedLayout = (props) => {
                 }
               }
             >
+              {requestedBlocked && (
+                <Alert severity="info" onClose={clearRequestedAction} sx={{ my: 2 }}>
+                  &quot;{requestedAction}&quot; isn&apos;t available for {title}. Pick someone else
+                  from the name above, or close this message.
+                </Alert>
+              )}
               {children}
             </Box>
           </Stack>
@@ -320,11 +344,14 @@ HeaderedTabbedLayout.propTypes = {
   ).isRequired,
   title: PropTypes.string.isRequired,
   subtitle: PropTypes.arrayOf(
-    PropTypes.shape({
-      icon: PropTypes.node.isRequired,
-      // Often a copy-chip (or other node), not plain text — see users/groups headers.
-      text: PropTypes.node.isRequired,
-    })
+    PropTypes.oneOfType([
+      PropTypes.shape({
+        icon: PropTypes.node.isRequired,
+        // Often a copy-chip (or other node), not plain text — see users/groups headers.
+        text: PropTypes.node.isRequired,
+      }),
+      PropTypes.shape({ component: PropTypes.node.isRequired }),
+    ])
   ),
   actions: PropTypes.arrayOf(
     PropTypes.shape({

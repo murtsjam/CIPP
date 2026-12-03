@@ -17,7 +17,7 @@ import {
 import { CippAutoComplete } from '../CippComponents/CippAutocomplete'
 import { CippOffCanvas } from '../CippComponents/CippOffCanvas'
 import { ServerPdfPane, useServerPdf } from '../CippPdf/useServerPdf'
-import { useBrandingSettings } from '../CippPdf/useBrandingSettings'
+import { useBrandingQuery } from '../CippPdf/useBrandingSettings'
 import { DEFAULT_BRANDING_OPTION } from '../ReportBuilder/reportSettings'
 import { ApiGetCall } from '../../api/ApiCall'
 
@@ -31,24 +31,36 @@ const operatorLabels = {
 // Human-readable summary of a stage's graduation conditions. Used by the alignment and
 // template pages - deliberately NOT by the PDF, which tells the rollout in plain words.
 export const describeStageConditions = (stage) => {
-  if (!stage?.conditions?.length) return 'no conditions configured'
-  const parts = stage.conditions.map((condition) => {
-    switch (condition.type) {
-      case 'time':
-        return `${condition.days} ${condition.unit ?? 'days'} in the previous stage`
-      case 'variable':
-        return `${condition.variable} ${operatorLabels[condition.operator] ?? condition.operator} '${condition.value}'`
-      case 'group':
-        return `the tenant is in the '${condition.groupName ?? condition.group}' group`
-      case 'success':
-        return 'all previous stage items applied successfully'
-      case 'manual':
-        return 'manual approval by an operator'
-      default:
-        return condition.type
-    }
-  })
-  return parts.join(stage.logic === 'or' ? ' OR ' : ' AND ')
+  // The stage's own conditions and each of its condition groups are alternatives.
+  const groups = [
+    { logic: stage?.logic, conditions: stage?.conditions },
+    ...(stage?.conditionGroups ?? []),
+  ].filter((group) => group.conditions?.length)
+  // A stage saved without conditions falls back to a manual move
+  if (!groups.length) return 'manual approval by an operator'
+  const described = groups.map((group) =>
+    group.conditions
+      .map((condition) => {
+        switch (condition.type) {
+          case 'time':
+            return `${condition.days} ${condition.unit ?? 'days'} in the previous stage`
+          case 'variable':
+            return `${condition.variable} ${operatorLabels[condition.operator] ?? condition.operator} '${condition.value}'`
+          case 'group':
+            return `the tenant is in the '${condition.groupName ?? condition.group}' group`
+          case 'success':
+            return 'all previous stage items applied successfully'
+          case 'manual':
+            return 'manual approval by an operator'
+          default:
+            return condition.type
+        }
+      })
+      .join(group.logic === 'or' ? ' OR ' : ' AND ')
+  )
+  return described.length > 1
+    ? described.map((text) => `(${text})`).join(' OR ')
+    : described[0]
 }
 
 // Report option toggles shown in the sidebar, in the executive report's card style. The keys
@@ -63,6 +75,16 @@ const sectionOptions = [
     key: 'rolloutStages',
     label: 'Rollout Stages',
     description: 'How the remaining waves arrive and when',
+  },
+  {
+    key: 'licenseGaps',
+    label: 'Available With Better Licensing',
+    description: 'Protections skipped because the tenant is not licensed for them',
+  },
+  {
+    key: 'laterWaves',
+    label: 'Full detail for later waves',
+    description: 'A detailed page of planned changes for each wave still to come',
   },
 ]
 
@@ -81,11 +103,13 @@ export const CippBaselineWhatIfReport = ({
   const [sectionConfig, setSectionConfig] = useState({
     alreadyAligned: true,
     rolloutStages: true,
+    licenseGaps: false,
+    laterWaves: false,
   })
   // Null until the operator picks one, so the branding setting for this report type keeps
   // applying as it changes. An explicit choice - including "Default" - wins from then on.
   const [presetOverride, setPresetOverride] = useState(null)
-  const defaultBranding = useBrandingSettings()
+  const { branding: defaultBranding, ready: brandingReady } = useBrandingQuery()
   const brandingPresetId =
     presetOverride ?? defaultBranding?.reportDefaults?.baseline ?? ''
 
@@ -123,7 +147,7 @@ export const CippBaselineWhatIfReport = ({
       sectionConfig,
       brandingPresetId,
     },
-    enabled: open,
+    enabled: open && brandingReady,
   })
 
   const fileName = `Baseline_Report_${tenantLabel.replace(/[^a-zA-Z0-9]/g, '_')}_${
@@ -324,6 +348,7 @@ export const CippBaselineWhatIfReport = ({
           <Box sx={{ flex: 1, height: '100%', minWidth: 0 }}>
             <ServerPdfPane
               {...pdf}
+              loading={pdf.loading || !brandingReady}
               title={`Baseline Report - ${tenantLabel}`}
               errorText="The report could not be generated. Run the baseline for this tenant and try again."
             />

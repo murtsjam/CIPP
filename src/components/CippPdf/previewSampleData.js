@@ -275,6 +275,12 @@ export const SAMPLE_BEC = {
   },
 }
 
+export const SAMPLE_NHI = {
+  displayName: 'Sample Invoice Sync',
+  appId: '00000000-0000-0000-0000-00000000b001',
+  extractedAt: '2026-08-05T09:00:00Z',
+}
+
 export const SAMPLE_SHARING = {
   summary: {
     totalLinks: 24,
@@ -289,6 +295,12 @@ export const SAMPLE_PERMISSIONS = {
     sitesScanned: 12,
     librariesScanned: 34,
   },
+}
+
+export const SAMPLE_STORAGE = {
+  sharePointGb: 574,
+  teamsGb: 268,
+  oneDriveGb: 68,
 }
 
 export const SAMPLE_MAIL_FLOW = {

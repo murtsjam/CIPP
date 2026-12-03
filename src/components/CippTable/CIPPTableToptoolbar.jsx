@@ -27,6 +27,7 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  TextField,
 } from '@mui/material'
 import { PDFExportButton, exportRowsToPdf } from '../pdfExportButton'
 import { CSVExportButton, exportRowsToCsv } from '../csvExportButton'
@@ -50,6 +51,8 @@ import { Stack } from '@mui/system'
 import { CippMobileTableControls } from './CippMobileTableControls'
 import { CippTableFilterSheet } from './CippTableFilterSheet'
 import { useSheetHandoff } from '../../hooks/use-sheet-handoff'
+import { getShowTenantNames, isTenantColumn } from '../../utils/tenant-display-names'
+import { applyColumnOrder } from './util-subTables'
 import {
   ModernSearchContainer,
   ModernSearchInput,
@@ -73,8 +76,12 @@ export const CIPPTableToptoolbar = React.memo(
     filters = [],
     exportEnabled,
     refreshFunction,
+    pagingStopped,
+    setPagingStopped,
+    tenantCoverage,
     queryKeys,
     data,
+    graphFilterData = {},
     setGraphFilterData,
     setConfiguredSimpleColumns,
     queueMetadata,
@@ -129,15 +136,18 @@ export const CIPPTableToptoolbar = React.memo(
     })
     const [offcanvasVisible, setOffcanvasVisible] = useState(false)
     const [jsonDialogOpen, setJsonDialogOpen] = useState(false) // For dialog-based JSON view
+    const [refreshHover, setRefreshHover] = useState(false)
     const [filterList, setFilterList] = useState(filters)
-    const [currentEffectiveQueryKey, setCurrentEffectiveQueryKey] = useState(
-      queryKey || title
-    )
+    const currentEffectiveQueryKey = graphFilterData.name
+      ? `${queryKey || title}-${graphFilterData.name}`
+      : queryKey || title
     const [originalSimpleColumns, setOriginalSimpleColumns] =
       useState(simpleColumns)
     const [filterCanvasVisible, setFilterCanvasVisible] = useState(false)
     const presetKey = (filter) => filter?.id ?? filter?.filterName
     const pageName = persistenceKey ?? (isInDialog ? '' : router.pathname.split('/').slice(1).join('/'))
+    const showTenantNames = getShowTenantNames(settings, pageName)
+    const [columnSearch, setColumnSearch] = useState('')
     const [useCompactMode, setUseCompactMode] = useState(false)
     const toolbarRef = useRef(null)
     const leftContainerRef = useRef(null)
@@ -150,9 +160,14 @@ export const CIPPTableToptoolbar = React.memo(
         actions
           // customComponent actions are single-row dialogs; the bulk path renders CippApiDialog
           // unconditionally, so admitting one here produces an empty dialog with no API behind it.
-          ?.filter((action) => !action.link && !action?.hideBulk && !action?.customComponent)
+          // One that also carries a url is posted in bulk, without its component.
+          ?.filter(
+            (action) =>
+              !action.link && !action?.hideBulk && (!action?.customComponent || action.url)
+          )
           ?.map((action) => ({
             ...action,
+            customComponent: undefined,
             // bulkFilterEligible actions run against the eligible subset of the selection:
             // available when ANY selected row qualifies, and dispatch filters the rest out.
             // The default stays all-or-nothing (every selected row must qualify).
@@ -166,20 +181,44 @@ export const CIPPTableToptoolbar = React.memo(
     }
 
     const selectedRows = table.getSelectedRowModel().rows
-    const hasSelection =
-      table.getIsSomeRowsSelected() || table.getIsAllRowsSelected()
+    // Selection survives search and filter changes, so bulk actions can include rows that are off screen.
+    const visibleRowIds = new Set(table.getPrePaginationRowModel().rows.map((row) => row.id))
+    const hiddenSelectedRows = selectedRows.filter((row) => !visibleRowIds.has(row.id))
+    const clearHiddenSelection = () =>
+      table.setRowSelection((prev) => {
+        const next = { ...prev }
+        for (const row of hiddenSelectedRows) delete next[row.id]
+        return next
+      })
+    // TanStack's some/all-selected helpers compare against the filtered rows, so they read false
+    // when hidden selections make the count reach the visible row count.
+    const hasSelection = selectedRows.length > 0
     // Built-in export actions should only appear when the page opts in and rows are selected.
     const builtInBulkExportAvailable =
       showBulkExportAction && exportEnabled && selectedRows.length > 0
     const customBulkActions = getBulkActions(actions, selectedRows)
     const showBulkActionsButton = hasSelection && customBulkActions.length > 0
 
+    // Selected rows in the order the table shows them; selected rows the current filter hides go last
+    const getSelectedRowsInScreenOrder = () => {
+      const position = new Map(
+        table
+          .getPrePaginationRowModel()
+          .rows.map((row, index) => [row.id, index])
+      )
+      return [...table.getSelectedRowModel().rows].sort(
+        (a, b) =>
+          (position.get(a.id) ?? position.size) -
+          (position.get(b.id) ?? position.size)
+      )
+    }
+
     const handleExportSelectedToCsv = () => {
       if (!selectedRows.length) {
         return
       }
       exportRowsToCsv({
-        rows: selectedRows,
+        rows: getSelectedRowsInScreenOrder(),
         columns: usedColumns,
         reportName: `${title}`,
         columnVisibility,
@@ -191,12 +230,19 @@ export const CIPPTableToptoolbar = React.memo(
         return
       }
       exportRowsToPdf({
-        rows: selectedRows,
+        rows: getSelectedRowsInScreenOrder(),
         columns: usedColumns,
         reportName: `${title}`,
         columnVisibility,
         brandingSettings: await fetchBrandingSettings(queryClient),
       })
+    }
+
+    // Only while more pages stream in: a first load cancelled with no data would leave the table empty.
+    const canStopPaging = Boolean(setPagingStopped && getRequestData?.isFetchingNextPage)
+    const stopPaging = () => {
+      setPagingStopped(true)
+      queryClient.cancelQueries({ queryKey: [currentEffectiveQueryKey], exact: true })
     }
 
     // Shared refresh dispatch — desktop refresh button and the mobile filter sheet.
@@ -208,7 +254,15 @@ export const CIPPTableToptoolbar = React.memo(
       } else if (data && !getRequestData.isFetched) {
         // do nothing because data was sent native.
       } else if (getRequestData) {
-        getRequestData.refetch()
+        // refetch() on an infinite query re-requests every cached page in sequence and only
+        // renders once all of them are back. Reset the query instead so it starts from page
+        // one again and the table's auto-pager streams the rest in page by page, exactly like
+        // the initial load. The key must be the effective one: an active graph filter preset
+        // keys the query on `${queryKey}-${presetName}` rather than the base key.
+        queryClient.resetQueries({
+          queryKey: [currentEffectiveQueryKey],
+          exact: true,
+        })
       }
     }
 
@@ -259,17 +313,14 @@ export const CIPPTableToptoolbar = React.memo(
       setActionData({
         data: selectedData,
         action: action,
+        hiddenRows: new Set(
+          selectedData.filter((_, index) => !visibleRowIds.has(eligibleRows[index].id))
+        ),
         ready: true,
       })
       createDialog.handleOpen()
       closeMenu()
     }
-
-    // Sync currentEffectiveQueryKey with queryKey prop changes (e.g., tenant changes) — a
-    // plain re-derivation from the same props this instance was given, harmless on remount
-    useEffect(() => {
-      setCurrentEffectiveQueryKey(queryKey || title)
-    }, [queryKey, title])
 
     useEffect(() => {
       setOriginalSimpleColumns(simpleColumns)
@@ -312,14 +363,10 @@ export const CIPPTableToptoolbar = React.memo(
             }
             return acc
           }, {})
-          const resolvedGraphFilter = resolveFilterVariables(graphFilter)
-
-          const newQueryKey = `${queryKey ? queryKey : title}-${last.name}`
           setGraphFilterData({
-            data: { ...mergeCaseInsensitive(api.data, resolvedGraphFilter) },
-            queryKey: newQueryKey,
+            name: last.name,
+            filter: resolveFilterVariables(graphFilter),
           })
-          setCurrentEffectiveQueryKey(newQueryKey)
           setActiveFilters((prev) => ({
             ...prev,
             graph: { id: last.id, name: last.name },
@@ -390,6 +437,14 @@ export const CIPPTableToptoolbar = React.memo(
       usedColumns?.length,
     ])
 
+    // A search the page was opened with (?search=) filters the rows as if it had been typed.
+    useEffect(() => {
+      if (searchValue && !table.getState().globalFilter) {
+        table.setGlobalFilter(searchValue)
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [table])
+
     // Restore last used filter on mount if persistFilters is enabled (non-graph filters).
     // Once-per-page like the graph slot above: keying this on isFetching used to re-arm the
     // 100ms timer on every fetch settle (once per page of an auto-paginated load), clobbering
@@ -404,7 +459,9 @@ export const CIPPTableToptoolbar = React.memo(
         settings.lastUsedFilters[pageName] &&
         table &&
         usedColumns.length > 0 &&
-        !restoredFiltersRef.current.has(restorationKey)
+        !restoredFiltersRef.current.has(restorationKey) &&
+        // A search the page was opened with wins over the saved filter
+        !searchValue
       ) {
         // Use setTimeout to ensure the table is fully rendered
         const timeoutId = setTimeout(() => {
@@ -541,11 +598,18 @@ export const CIPPTableToptoolbar = React.memo(
         }
         return updatedVisibility
       })
+      if (Array.isArray(originalSimpleColumns)) {
+        table.setColumnOrder(applyColumnOrder(table.getState().columnOrder, originalSimpleColumns))
+      }
       if (pageName) {
         settings.handleUpdate({
           columnDefaults: {
             ...settings?.columnDefaults,
             [pageName]: {},
+          },
+          columnOrderDefaults: {
+            ...settings?.columnOrderDefaults,
+            [pageName]: [],
           },
         })
       }
@@ -553,6 +617,10 @@ export const CIPPTableToptoolbar = React.memo(
     }
 
     const resetToPreferedVisibility = () => {
+      const savedOrder = settings?.columnOrderDefaults?.[pageName]
+      if (savedOrder?.length) {
+        table.setColumnOrder(applyColumnOrder(table.getState().columnOrder, savedOrder))
+      }
       const preferred = settings?.columnDefaults?.[pageName]
       if (preferred && Object.keys(preferred).length > 0) {
         // Layer the saved selection over the current map. Replacing it would leave every
@@ -580,25 +648,15 @@ export const CIPPTableToptoolbar = React.memo(
             ...settings?.columnDefaults,
             [pageName]: columnVisibility,
           },
+          columnOrderDefaults: {
+            ...settings?.columnOrderDefaults,
+            [pageName]: table
+              .getState()
+              .columnOrder.filter((id) => !String(id).startsWith('mrt-')),
+          },
         })
       }
       setColumnsAnchor(null)
-    }
-
-    const mergeCaseInsensitive = (obj1, obj2) => {
-      const merged = { ...obj1 }
-      for (const key in obj2) {
-        const lowerCaseKey = key.toLowerCase()
-        const existingKey = Object.keys(merged).find(
-          (k) => k.toLowerCase() === lowerCaseKey
-        )
-        if (existingKey) {
-          merged[existingKey] = obj2[key]
-        } else {
-          merged[key] = obj2[key]
-        }
-      }
-      return merged
     }
 
     // Resolve variable placeholders in filter objects.
@@ -804,7 +862,6 @@ export const CIPPTableToptoolbar = React.memo(
           setGraphFilterData({})
           resetToDefaultVisibility()
         }
-        setCurrentEffectiveQueryKey(queryKey || title) // Reset to original query key
         setActiveFilters({ graph: null, table: null }) // Clear active filters
         if (settings.persistFilters && settings.setLastUsedFilter) {
           settings.setLastUsedFilter(pageName, { graph: null, table: null })
@@ -829,13 +886,7 @@ export const CIPPTableToptoolbar = React.memo(
           }
           return acc
         }, {})
-        //get api.data, merge with graphFilter, set api.data
-        const newQueryKey = `${queryKey ? queryKey : title}-${filterName}`
-        setGraphFilterData({
-          data: { ...mergeCaseInsensitive(api.data, graphFilter) },
-          queryKey: newQueryKey,
-        })
-        setCurrentEffectiveQueryKey(newQueryKey)
+        setGraphFilterData({ name: filterName, filter: graphFilter })
         setActiveFilters((prev) => ({
           ...prev,
           graph: { id: presetId ?? filterName, name: filterName },
@@ -871,7 +922,6 @@ export const CIPPTableToptoolbar = React.memo(
           setGraphFilterData({})
           resetToDefaultVisibility()
         }
-        setCurrentEffectiveQueryKey(queryKey || title)
         setConfiguredSimpleColumns(originalSimpleColumns)
       }
       if (layer === 'table') {
@@ -952,7 +1002,10 @@ export const CIPPTableToptoolbar = React.memo(
     }, [presetList?.isSuccess, presetList?.data, simpleColumns])
 
     const graphPresetItems = filterList?.filter((f) => f.type === 'graph') ?? []
-    const tablePresetItems = filterList?.filter((f) => f.type !== 'graph') ?? []
+    // Raw { id, value } column filters (e.g. ?filters= from a dashboard link) only seed the
+    // table; without a filterName they are not presets and would render as blank menu items.
+    const tablePresetItems =
+      filterList?.filter((f) => f.type !== 'graph' && f.filterName) ?? []
     const showFilterSections =
       graphPresetItems.length > 0 && tablePresetItems.length > 0
     const activeSlotCount =
@@ -982,7 +1035,7 @@ export const CIPPTableToptoolbar = React.memo(
     // count + button share this gate whether rendered inline or portaled into the header
     const bulkActionsContent = (
       <>
-        {(table.getIsAllRowsSelected() || table.getIsSomeRowsSelected()) && (
+        {hasSelection && (
           <Typography
             variant="body2"
             sx={{
@@ -993,7 +1046,36 @@ export const CIPPTableToptoolbar = React.memo(
             }}
           >
             {table.getSelectedRowModel().rows.length} rows selected
+            {hiddenSelectedRows.length > 0 && (
+              <>
+                ,{' '}
+                <Tooltip title="Selected but hidden by the current search or filter. Bulk actions still include them.">
+                  <Box component="span" sx={{ color: 'warning.main', fontWeight: 500 }}>
+                    {hiddenSelectedRows.length} hidden
+                  </Box>
+                </Tooltip>
+              </>
+            )}
           </Typography>
+        )}
+
+        {hiddenSelectedRows.length > 0 && (
+          <Button
+            onClick={clearHiddenSelection}
+            variant="outlined"
+            color="warning"
+            size="small"
+            sx={{
+              flexShrink: 0,
+              whiteSpace: 'nowrap',
+              minWidth: 'auto',
+              height: '32px',
+              fontSize: { xs: '12px', md: '14px' },
+              mr: 1,
+            }}
+          >
+            Clear hidden
+          </Button>
         )}
 
         {showBulkActionsButton && (
@@ -1078,7 +1160,8 @@ export const CIPPTableToptoolbar = React.memo(
             fixedChrome={!isInDialog}
             embedded={embedded}
             queueTracker={
-              queueMetadata?.QueueId ? (
+              // An AllTenants cache's run is tracked in the Data source section instead.
+              queueMetadata?.QueueId && !queueMetadata?.ExpectedTenants ? (
                 <CippQueueTracker
                   queueId={queueMetadata?.QueueId}
                   queryKey={currentEffectiveQueryKey}
@@ -1121,26 +1204,35 @@ export const CIPPTableToptoolbar = React.memo(
                 title={
                   getRequestData?.isFetchNextPageError
                     ? 'Could not retrieve all data. Click to try again.'
-                    : getRequestData?.isFetching
-                      ? 'Retrieving more data...'
-                      : 'Refresh data'
+                    : canStopPaging
+                      ? 'Retrieving more data... Click to stop and show what is loaded.'
+                      : getRequestData?.isFetching
+                        ? 'Retrieving more data...'
+                        : pagingStopped && getRequestData?.hasNextPage
+                          ? 'Stopped loading, showing the rows retrieved so far. Click to refresh.'
+                          : 'Refresh data'
                 }
               >
                 <span>
                   <RefreshButton
-                    onClick={handleRefresh}
+                    aria-label={canStopPaging ? 'Stop loading' : 'Refresh data'}
+                    onClick={canStopPaging ? stopPaging : handleRefresh}
+                    onMouseEnter={() => setRefreshHover(true)}
+                    onMouseLeave={() => setRefreshHover(false)}
                     disabled={
-                      getRequestData?.isLoading ||
-                      getRequestData?.isFetching ||
-                      refreshFunction?.isFetching
+                      !canStopPaging &&
+                      (getRequestData?.isLoading ||
+                        getRequestData?.isFetching ||
+                        refreshFunction?.isFetching)
                     }
                   >
                     <SvgIcon
                       fontSize="small"
                       sx={{
                         animation:
-                          getRequestData?.isFetching ||
-                          refreshFunction?.isFetching
+                          (getRequestData?.isFetching ||
+                            refreshFunction?.isFetching) &&
+                          !(canStopPaging && refreshHover)
                             ? 'spin 1s linear infinite'
                             : 'none',
                         '@keyframes spin': {
@@ -1151,6 +1243,8 @@ export const CIPPTableToptoolbar = React.memo(
                     >
                       {getRequestData?.isFetchNextPageError ? (
                         <CippIcons.ExclamationCircleIcon color="red" />
+                      ) : canStopPaging && refreshHover ? (
+                        <CippIcons.XMarkIcon />
                       ) : (
                         <CippIcons.Sync />
                       )}
@@ -1212,50 +1306,6 @@ export const CIPPTableToptoolbar = React.memo(
                 >
                   Columns
                 </ModernButton>
-                <Menu
-                  anchorEl={columnsAnchor}
-                  open={Boolean(columnsAnchor)}
-                  onClose={() => setColumnsAnchor(null)}
-                  slotProps={{
-                    paper: { sx: {
-                      mt: 1,
-                      borderRadius: 2,
-                      minWidth: 250,
-                      maxHeight: 400,
-                    } },
-                  }}
-                >
-                  <MenuItem onClick={resetToPreferedVisibility}>
-                    <ListItemText primary="Reset to preferred columns" />
-                  </MenuItem>
-                  <MenuItem onClick={saveAsPreferedColumns}>
-                    <ListItemText primary="Save as preferred columns" />
-                  </MenuItem>
-                  <MenuItem onClick={resetToDefaultVisibility}>
-                    <ListItemText primary="Delete preferred columns" />
-                  </MenuItem>
-                  <Divider />
-                  {table
-                    .getAllColumns()
-                    .filter((column) => !column.id.startsWith('mrt-'))
-                    .map((column) => (
-                      <MenuItem
-                        key={column.id}
-                        onClick={() =>
-                          setColumnVisibility({
-                            ...columnVisibility,
-                            [column.id]: !column.getIsVisible(),
-                          })
-                        }
-                      >
-                        <Checkbox
-                          checked={Boolean(column.getIsVisible())}
-                          size="small"
-                        />
-                        <ListItemText primary={getCippTranslation(column.id)} />
-                      </MenuItem>
-                    ))}
-                </Menu>
 
                 {/* Export Button */}
                 {exportEnabled && (
@@ -1451,7 +1501,10 @@ export const CIPPTableToptoolbar = React.memo(
             <Menu
               anchorEl={columnsAnchor}
               open={Boolean(columnsAnchor)}
-              onClose={() => setColumnsAnchor(null)}
+              onClose={() => {
+                setColumnsAnchor(null)
+                setColumnSearch('')
+              }}
               slotProps={{
                 paper: { sx: {
                   mt: 1,
@@ -1470,10 +1523,42 @@ export const CIPPTableToptoolbar = React.memo(
               <MenuItem onClick={resetToDefaultVisibility}>
                 <ListItemText primary="Delete preferred columns" />
               </MenuItem>
+              {pageName && usedColumns.some((column) => isTenantColumn(column.id)) && (
+                <MenuItem
+                  onClick={() =>
+                    settings.handleUpdate({
+                      tenantNamePages: {
+                        ...settings?.tenantNamePages,
+                        [pageName]: !showTenantNames,
+                      },
+                    })
+                  }
+                >
+                  <Checkbox checked={showTenantNames} size="small" />
+                  <ListItemText primary="Show tenant names instead of domains" />
+                </MenuItem>
+              )}
               <Divider />
+              {/* stopPropagation keeps MUI's menu type-ahead from taking the keystrokes */}
+              <Box sx={{ px: 1.5, py: 1 }} onKeyDown={(event) => event.stopPropagation()}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  autoFocus
+                  placeholder="Search columns"
+                  value={columnSearch}
+                  onChange={(event) => setColumnSearch(event.target.value)}
+                />
+              </Box>
               {table
                 .getAllColumns()
-                .filter((column) => !column.id.startsWith('mrt-'))
+                .filter(
+                  (column) =>
+                    !column.id.startsWith('mrt-') &&
+                    getCippTranslation(column.id)
+                      .toLowerCase()
+                      .includes(columnSearch.trim().toLowerCase())
+                )
                 .map((column) => (
                   <MenuItem
                     key={column.id}
@@ -1600,12 +1685,16 @@ export const CIPPTableToptoolbar = React.memo(
             {/* Selected rows indicator + Bulk Actions - inline, unless portaled into the header */}
             {!bulkActionsSlot && bulkActionsContent}
 
-            {/* Queue tracker */}
-            <CippQueueTracker
-              queueId={queueMetadata?.QueueId}
-              queryKey={currentEffectiveQueryKey}
-              title={title}
-            />
+            {/* Queue tracker; an AllTenants cache's sits with its coverage, here only when the table has no header */}
+            {queueMetadata?.ExpectedTenants ? (
+              tenantCoverage
+            ) : (
+              <CippQueueTracker
+                queueId={queueMetadata?.QueueId}
+                queryKey={currentEffectiveQueryKey}
+                title={title}
+              />
+            )}
           </Box>
 
         </Box>
@@ -1643,7 +1732,7 @@ export const CIPPTableToptoolbar = React.memo(
             mobile filter sheet's export items can click them too */}
         <Box sx={{ display: 'none' }}>
           <PDFExportButton
-            rows={table.getFilteredRowModel().rows}
+            rows={table.getPrePaginationRowModel().rows}
             columns={usedColumns}
             reportName={title}
             columnVisibility={columnVisibility}
@@ -1652,7 +1741,7 @@ export const CIPPTableToptoolbar = React.memo(
           <CSVExportButton
             reportName={title}
             columnVisibility={columnVisibility}
-            rows={table.getFilteredRowModel().rows}
+            rows={table.getPrePaginationRowModel().rows}
             columns={usedColumns}
             data-csv-export={title}
           />
@@ -1706,7 +1795,7 @@ export const CIPPTableToptoolbar = React.memo(
             <Stack spacing={2}>
               <CippCodeBlock
                 type="editor"
-                code={JSON.stringify(usedData, null, 2)}
+                code={offcanvasVisible ? JSON.stringify(usedData, null, 2) : ''}
                 editorHeight="1000px"
                 showLineNumbers={!mdDown}
                 readOnly={true}
@@ -1724,6 +1813,7 @@ export const CIPPTableToptoolbar = React.memo(
             api={actionData.action}
             row={actionData.data}
             {...actionData.action}
+            hiddenRows={actionData.hiddenRows}
             relatedQueryKeys={[
               ...(queryKeys
                 ? Array.isArray(queryKeys)
@@ -1808,7 +1898,7 @@ export const CIPPTableToptoolbar = React.memo(
             <DialogContent>
               <CippCodeBlock
                 type="editor"
-                code={JSON.stringify(usedData, null, 2)}
+                code={jsonDialogOpen ? JSON.stringify(usedData, null, 2) : ''}
                 editorHeight="600px"
                 showLineNumbers={!mdDown}
               />

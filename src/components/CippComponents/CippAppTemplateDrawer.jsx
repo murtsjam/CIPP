@@ -11,6 +11,7 @@ import {
   ListItemText,
   ListItemSecondaryAction,
   Alert,
+  Stack,
 } from '@mui/material'
 import { Grid } from '@mui/system'
 import { useForm, useWatch } from 'react-hook-form'
@@ -19,7 +20,10 @@ import CippFormComponent from './CippFormComponent'
 import { CippFormCondition } from './CippFormCondition'
 import { CippApiResults } from './CippApiResults'
 import { ApiGetCall, ApiPostCall } from '../../api/ApiCall'
+import { CippAppPackageFields } from './CippAppPackageFields'
+import { CippMacAppPackageFields } from './CippMacAppPackageFields'
 import languageList from '../../data/languageList.json'
+import edgeLanguageList from '../../data/edgeLanguageList.json'
 
 const appTypeLabels = {
   mspApp: 'MSP Vendor App',
@@ -28,6 +32,8 @@ const appTypeLabels = {
   officeApp: 'Microsoft Office',
   edgeApp: 'Microsoft Edge',
   win32ScriptApp: 'Custom Application',
+  win32PackageApp: 'Win32 App (.exe, .msi or .intunewin)',
+  macOSPackageApp: 'macOS Package (.pkg/.dmg)',
 }
 
 export const CippAppTemplateDrawer = ({
@@ -95,6 +101,9 @@ export const CippAppTemplateDrawer = ({
     name: 'appType',
   })
 
+  // True while a package upload or packaging is running
+  const [packageBusy, setPackageBusy] = useState(false)
+
   const searchQuerySelection = useWatch({
     control: formControl.control,
     name: 'packageSearch',
@@ -123,7 +132,7 @@ export const CippAppTemplateDrawer = ({
 
   const saveTemplate = ApiPostCall({
     urlFromData: true,
-    relatedQueryKeys: ['ListAppTemplates'],
+    relatedQueryKeys: ['ListAppTemplates', 'ListAppPackageStorage'],
   })
 
   const searchApp = (searchText, type) => {
@@ -294,26 +303,29 @@ export const CippAppTemplateDrawer = ({
         onClose={handleClose}
         size="xl"
         footer={
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <Button
-              variant="contained"
-              color="primary"
-              onClick={handleSaveTemplate}
-              disabled={getTotalApps() === 0 || saveTemplate.isPending}
-              startIcon={<CippIcons.Save />}
-            >
-              {saveTemplate.isPending
-                ? 'Saving...'
-                : saveTemplate.isSuccess
-                  ? editGUID
-                    ? 'Saved'
-                    : 'Save Another'
-                  : `${editGUID ? 'Update' : 'Save'} Template (${getTotalApps()} app${getTotalApps() !== 1 ? 's' : ''})`}
-            </Button>
-            <Button variant="outlined" onClick={handleClose}>
-              Close
-            </Button>
-          </div>
+          <Stack spacing={2}>
+            <CippApiResults apiObject={saveTemplate} />
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <Button
+                variant="contained"
+                color="primary"
+                onClick={handleSaveTemplate}
+                disabled={getTotalApps() === 0 || saveTemplate.isPending}
+                startIcon={<CippIcons.Save />}
+              >
+                {saveTemplate.isPending
+                  ? 'Saving...'
+                  : saveTemplate.isSuccess
+                    ? editGUID
+                      ? 'Saved'
+                      : 'Save Another'
+                    : `${editGUID ? 'Update' : 'Save'} Template (${getTotalApps()} app${getTotalApps() !== 1 ? 's' : ''})`}
+              </Button>
+              <Button variant="outlined" onClick={handleClose}>
+                Close
+              </Button>
+            </div>
+          </Stack>
         }
       >
         <Grid container spacing={2}>
@@ -387,6 +399,8 @@ export const CippAppTemplateDrawer = ({
                 { label: 'Microsoft Office', value: 'officeApp' },
                 { label: 'Microsoft Edge', value: 'edgeApp' },
                 { label: 'Custom Application', value: 'win32ScriptApp' },
+                { label: 'Win32 App (.exe, .msi or .intunewin)', value: 'win32PackageApp' },
+                { label: 'macOS Package (.pkg/.dmg)', value: 'macOSPackageApp' },
               ]}
               multiple={false}
               formControl={formControl}
@@ -411,6 +425,7 @@ export const CippAppTemplateDrawer = ({
                   { value: 'huntress', label: 'Huntress' },
                   { value: 'automate', label: 'CW Automate' },
                   { value: 'cwcommand', label: 'CW Command' },
+                  { value: 'ninja', label: 'NinjaOne' },
                 ]}
                 formControl={formControl}
                 multiple={false}
@@ -546,6 +561,23 @@ export const CippAppTemplateDrawer = ({
                   type="textField"
                   label="Client URL (e.g., %CWCommandClientURL%)"
                   name="params.ClientURL"
+                  formControl={formControl}
+                />
+              </Grid>
+            </CippFormCondition>
+
+            {/* NinjaOne */}
+            <CippFormCondition
+              formControl={formControl}
+              field="rmmname.value"
+              compareType="is"
+              compareValue="ninja"
+            >
+              <Grid size={{ xs: 12 }}>
+                <CippFormComponent
+                  type="textFieldWithVariables"
+                  label="Installer Token (e.g., %NinjaOneToken%)"
+                  name="params.NinjaToken"
                   formControl={formControl}
                 />
               </Grid>
@@ -886,7 +918,7 @@ export const CippAppTemplateDrawer = ({
                 type="autoComplete"
                 label="Display Language (optional)"
                 name="displayLanguageLocale"
-                options={languageList.map(({ language, tag }) => ({
+                options={edgeLanguageList.map(({ language, tag }) => ({
                   value: tag,
                   label: `${language} (${tag})`,
                 }))}
@@ -1034,6 +1066,23 @@ export const CippAppTemplateDrawer = ({
             </Grid>
           </CippFormCondition>
 
+          <CippFormCondition
+            formControl={formControl}
+            field="appType.value"
+            compareType="is"
+            compareValue="win32PackageApp"
+          >
+            <CippAppPackageFields formControl={formControl} onBusyChange={setPackageBusy} />
+          </CippFormCondition>
+          <CippFormCondition
+            formControl={formControl}
+            field="appType.value"
+            compareType="is"
+            compareValue="macOSPackageApp"
+          >
+            <CippMacAppPackageFields formControl={formControl} onBusyChange={setPackageBusy} />
+          </CippFormCondition>
+
           {/* Assignment (shared across all types) */}
           {applicationType?.value && (
             <Grid size={{ xs: 12 }}>
@@ -1087,13 +1136,16 @@ export const CippAppTemplateDrawer = ({
           {/* Add App Button */}
           {applicationType?.value && (
             <Grid size={{ xs: 12 }}>
-              <Button variant="outlined" onClick={handleAddApp} startIcon={<CippIcons.Add />}>
+              <Button
+                variant="outlined"
+                onClick={handleAddApp}
+                startIcon={<CippIcons.Add />}
+                disabled={packageBusy}
+              >
                 Add App to Template
               </Button>
             </Grid>
           )}
-
-          <CippApiResults apiObject={saveTemplate} />
         </Grid>
       </CippOffCanvas>
     </>

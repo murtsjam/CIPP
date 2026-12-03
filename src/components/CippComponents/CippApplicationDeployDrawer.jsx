@@ -1,6 +1,6 @@
 import React, { useEffect, useCallback, useState } from 'react'
 import { CippIcons } from '../../utils/icon-registry'
-import { Divider, Button, Alert, CircularProgress } from '@mui/material'
+import { Divider, Button, Alert, CircularProgress, InputAdornment, Stack } from '@mui/material'
 import { Grid } from '@mui/system'
 import { useForm, useWatch } from 'react-hook-form'
 import { CippOffCanvas } from './CippOffCanvas'
@@ -14,7 +14,8 @@ import {
 import { CippFormCondition } from './CippFormCondition'
 import { CippApiResults } from './CippApiResults'
 import languageList from '../../data/languageList.json'
-import { ApiPostCall } from '../../api/ApiCall'
+import edgeLanguageList from '../../data/edgeLanguageList.json'
+import { ApiGetCall, ApiPostCall } from '../../api/ApiCall'
 
 export const CippApplicationDeployDrawer = ({
   buttonText = 'Add Application',
@@ -81,6 +82,23 @@ export const CippApplicationDeployDrawer = ({
     win32ScriptApp: '/api/AddWin32ScriptApp',
   }
 
+  // Package apps carry an uploaded installer, so they are deployed from the application template that holds it.
+  const isPackageApp = ['win32PackageApp', 'macOSPackageApp'].includes(applicationType?.value)
+  const appTemplates = ApiGetCall({
+    url: '/api/ListAppTemplates',
+    queryKey: 'ListAppTemplates',
+    waiting: isPackageApp,
+  })
+  const templateAppOptions = (Array.isArray(appTemplates.data) ? appTemplates.data : []).flatMap(
+    (template) =>
+      (template.Apps ?? [])
+        .filter((app) => app.appType === applicationType?.value)
+        .map((app) => ({
+          label: `${app.appName} (${template.displayName})`,
+          value: `${template.GUID}::${app.appName}`,
+        }))
+  )
+
   const ChocosearchResults = ApiPostCall({
     urlFromData: true,
   })
@@ -112,8 +130,45 @@ export const CippApplicationDeployDrawer = ({
     }
   }
 
+  // Search box with the button inside it; Enter triggers the same search.
+  const renderSearchField = (type, results) => (
+    <CippFormComponent
+      type="textField"
+      label="Search Packages"
+      name="searchQuery"
+      formControl={formControl}
+      disableVariables
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          searchApp(formControl.getValues('searchQuery'), type)
+        }
+      }}
+      slotProps={{
+        input: {
+          endAdornment: (
+            <InputAdornment position="end">
+              <Button
+                variant="contained"
+                size="small"
+                onClick={() => searchApp(formControl.getValues('searchQuery'), type)}
+                disabled={results.isPending}
+              >
+                Search
+              </Button>
+            </InputAdornment>
+          ),
+        },
+      }}
+    />
+  )
+
   const handleSubmit = () => {
     const formData = formControl.getValues()
+    if (isPackageApp && !formData.templateApp?.value) {
+      formControl.trigger('templateApp')
+      return
+    }
     const formattedData = singleTenant ? applyPickedGroups(formData) : { ...formData }
     formattedData.tenantFilter = 'allTenants' //added to prevent issues with location check. temp fix
     formattedData.selectedTenants = selectedTenants.map((tenant) => ({
@@ -121,8 +176,12 @@ export const CippApplicationDeployDrawer = ({
       customerId: tenant.addedFields.customerId,
     }))
 
+    if (isPackageApp) {
+      const [templateId, appName] = formData.templateApp.value.split('::')
+      Object.assign(formattedData, { templateId, appName })
+    }
     deployApplication.mutate({
-      url: postUrl[applicationType?.value],
+      url: isPackageApp ? '/api/ExecDeployAppTemplate' : postUrl[applicationType?.value],
       data: formattedData,
       relatedQueryKeys: ['Queued Applications'],
     })
@@ -148,23 +207,26 @@ export const CippApplicationDeployDrawer = ({
         onClose={handleCloseDrawer}
         size="xl"
         footer={
-          <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-start' }}>
-            <Button
-              variant="contained"
-              color="primary"
-              onClick={handleSubmit}
-              disabled={deployApplication.isLoading}
-            >
-              {deployApplication.isLoading
-                ? 'Deploying...'
-                : deployApplication.isSuccess
-                  ? 'Deploy Another'
-                  : 'Deploy Application'}
-            </Button>
-            <Button variant="outlined" onClick={handleCloseDrawer}>
-              Close
-            </Button>
-          </div>
+          <Stack spacing={2}>
+            <CippApiResults apiObject={deployApplication} />
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-start' }}>
+              <Button
+                variant="contained"
+                color="primary"
+                onClick={handleSubmit}
+                disabled={deployApplication.isPending}
+              >
+                {deployApplication.isPending
+                  ? 'Deploying...'
+                  : deployApplication.isSuccess
+                    ? 'Deploy Another'
+                    : 'Deploy Application'}
+              </Button>
+              <Button variant="outlined" onClick={handleCloseDrawer}>
+                Close
+              </Button>
+            </div>
+          </Stack>
         }
       >
         <Grid container spacing={2}>
@@ -181,6 +243,8 @@ export const CippApplicationDeployDrawer = ({
                 { label: 'Microsoft Office', value: 'officeApp' },
                 { label: 'Microsoft Edge', value: 'edgeApp' },
                 { label: 'Custom Application', value: 'win32ScriptApp' },
+                { label: 'Win32 App (from an application template)', value: 'win32PackageApp' },
+                { label: 'macOS Package (from an application template)', value: 'macOSPackageApp' },
               ]}
               multiple={false}
               formControl={formControl}
@@ -199,6 +263,21 @@ export const CippApplicationDeployDrawer = ({
               validators={{ required: 'At least one tenant must be selected' }}
             />
           </Grid>
+          {isPackageApp && (
+            <Grid size={{ xs: 12 }}>
+              <CippFormComponent
+                type="autoComplete"
+                label="Application from a template"
+                name="templateApp"
+                options={templateAppOptions}
+                isFetching={appTemplates.isFetching}
+                multiple={false}
+                formControl={formControl}
+                validators={{ required: 'Select an application' }}
+                helperText="Installers are uploaded in Application Templates. The assignment below replaces the template's when set."
+              />
+            </Grid>
+          )}
           <Grid size={{ xs: 12 }}>
             <Divider sx={{ my: 2 }} />
           </Grid>
@@ -227,6 +306,7 @@ export const CippApplicationDeployDrawer = ({
                     label: 'CW Command',
                     isSponsor: false,
                   },
+                  { value: 'ninja', label: 'NinjaOne', isSponsor: false },
                 ]}
                 formControl={formControl}
                 multiple={false}
@@ -393,6 +473,26 @@ export const CippApplicationDeployDrawer = ({
                 </Grid>
               ))}
             </CippFormCondition>
+
+            {/* For "ninja" */}
+            <CippFormCondition
+              formControl={formControl}
+              field="rmmname.value"
+              compareType="is"
+              compareValue="ninja"
+            >
+              {selectedTenants?.map((tenant, index) => (
+                <Grid size={{ md: 6, xs: 12 }} key={tenant.addedFields.customerId || index}>
+                  <CippFormComponent
+                    type="textFieldWithVariables"
+                    label={`Installer Token for ${tenant.label} (e.g., %NinjaOneToken%)`}
+                    name={`params.NinjaToken.${tenant.addedFields.customerId}`}
+                    formControl={formControl}
+                    validators={{ required: `Installer Token for ${tenant.label} is required` }}
+                  />
+                </Grid>
+              ))}
+            </CippFormCondition>
           </CippFormCondition>
 
           {/* WinGet App Section */}
@@ -402,24 +502,7 @@ export const CippApplicationDeployDrawer = ({
             compareType="is"
             compareValue="StoreApp"
           >
-            <Grid size={{ md: 6, xs: 12 }}>
-              <CippFormComponent
-                type="textField"
-                label="Search Packages"
-                name="searchQuery"
-                formControl={formControl}
-              />
-            </Grid>
-            <Grid size={{ xs: 12 }}>
-              <Button
-                onClick={() => {
-                  searchApp(formControl.getValues('searchQuery'), 'StoreApp')
-                }}
-                disabled={winGetSearchResults.isPending}
-              >
-                Search
-              </Button>
-            </Grid>
+            <Grid size={{ xs: 12 }}>{renderSearchField('StoreApp', winGetSearchResults)}</Grid>
 
             <Grid size={{ xs: 12 }}>
               <CippFormComponent
@@ -492,24 +575,7 @@ export const CippApplicationDeployDrawer = ({
             compareType="is"
             compareValue="chocolateyApp"
           >
-            <Grid size={{ md: 6, xs: 12 }}>
-              <CippFormComponent
-                type="textField"
-                label="Search Packages"
-                name="searchQuery"
-                formControl={formControl}
-              />
-            </Grid>
-            <Grid size={{ xs: 12 }}>
-              <Button
-                onClick={() => {
-                  searchApp(formControl.getValues('searchQuery'), 'choco')
-                }}
-                disabled={ChocosearchResults.isPending}
-              >
-                Search
-              </Button>
-            </Grid>
+            <Grid size={{ xs: 12 }}>{renderSearchField('choco', ChocosearchResults)}</Grid>
 
             <Grid size={{ xs: 12 }}>
               <CippFormComponent
@@ -755,7 +821,7 @@ export const CippApplicationDeployDrawer = ({
                 type="autoComplete"
                 label="Display Language (optional)"
                 name="displayLanguageLocale"
-                options={languageList.map(({ language, tag }) => ({
+                options={edgeLanguageList.map(({ language, tag }) => ({
                   value: tag,
                   label: `${language} (${tag})`,
                 }))}
@@ -974,8 +1040,6 @@ export const CippApplicationDeployDrawer = ({
               </Grid>
             </CippFormCondition>
           </CippFormCondition>
-
-          <CippApiResults apiObject={deployApplication} />
         </Grid>
       </CippOffCanvas>
     </>

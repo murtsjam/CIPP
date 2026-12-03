@@ -1,19 +1,31 @@
 import { Layout as DashboardLayout } from '../../../../layouts/index'
 import { TabbedLayout } from '../../../../layouts/TabbedLayout'
 import { CippIcons } from '../../../../utils/icon-registry'
-import { CippDataTable } from '../../../../components/CippTable/CippDataTable'
-import { CippHead } from '../../../../components/CippComponents/CippHead'
-import { Box, Button } from '@mui/material'
+import { CippTablePage } from '../../../../components/CippComponents/CippTablePage'
+import { Button } from '@mui/material'
 import { useDialog } from '../../../../hooks/use-dialog'
 import { CippApiDialog } from '../../../../components/CippComponents/CippApiDialog'
 import countryList from '../../../../data/countryList.json'
 import tabOptions from './tabOptions.json'
 import { useSettings } from '../../../../hooks/use-settings'
+import { useCustomVariableOptions } from '../../../../hooks/use-custom-variables'
+import { isMultiTenant } from '../../../../utils/tenant-selection'
 
 const Page = () => {
   const pageTitle = 'User Templates'
   const createDialog = useDialog()
   const userSettings = useSettings()
+  const { options: variableOptions } = useCustomVariableOptions()
+  const sponsorEnabled = userSettings?.userAttributes?.some(
+    (attribute) => attribute.value === 'sponsor'
+  )
+  const sharedTemplateValidator = (example) => ({
+    validate: (value) =>
+      !value ||
+      !isMultiTenant(userSettings.currentTenant) ||
+      /%[^%]+%/.test(value) ||
+      `Templates shared across tenants need a variable, for example ${example}`,
+  })
 
   const templateFields = [
     {
@@ -53,7 +65,19 @@ const Page = () => {
         { label: '%FirstName[1]%.%LastName% (j.doe)', value: '%FirstName[1]%.%LastName%' },
         { label: '%LastName% (doe)', value: '%LastName%' },
         { label: '%FirstName% (john)', value: '%FirstName%' },
+        {
+          label: '%FirstName[1]%.%LastNamePrefix[1]%%LastNameCore% (j.vdberg)',
+          value: '%FirstName[1]%.%LastNamePrefix[1]%%LastNameCore%',
+        },
+        {
+          label: '%FirstName[1]%%LastNamePrefix[1]%%LastNameCore% (jvdberg)',
+          value: '%FirstName[1]%%LastNamePrefix[1]%%LastNameCore%',
+        },
+        { label: '%FirstName%.%LastNameCore% (jan.berg)', value: '%FirstName%.%LastNameCore%' },
+        { label: '%FirstName[1]%.%LastNameCore% (j.berg)', value: '%FirstName[1]%.%LastNameCore%' },
       ],
+      helperText:
+        "Surname particles such as 'van de' are available separately as %LastNamePrefix% and the remaining name as %LastNameCore%.",
       multiple: false,
       creatable: true,
     },
@@ -307,6 +331,28 @@ const Page = () => {
         name: `defaultAttributes.${attribute.label}.Value`,
         type: 'textField',
       })) || []),
+    {
+      label: 'Manager',
+      name: 'setManager',
+      type: 'textField',
+      autocompleteOptions: variableOptions,
+      validators: sharedTemplateValidator('%salesmanager%'),
+      helperText:
+        "Use a custom variable such as %salesmanager% so each tenant uses its own manager. A user principal name only works in that user's tenant.",
+    },
+    ...(sponsorEnabled
+      ? [
+          {
+            label: 'Sponsor',
+            name: 'setSponsor',
+            type: 'textField',
+            autocompleteOptions: variableOptions,
+            validators: sharedTemplateValidator('%salessponsor%'),
+            helperText:
+              "Use a custom variable such as %salessponsor% so each tenant uses its own sponsor. A user principal name only works in that user's tenant.",
+          },
+        ]
+      : []),
   ]
 
   // The Add User form caches this list under its own per-tenant key, and AllTenants templates
@@ -370,6 +416,8 @@ const Page = () => {
       ...(userSettings?.userAttributes
         ?.filter((attribute) => attribute.value !== 'sponsor')
         .map((attribute) => `defaultAttributes.${attribute.label}.Value`) || []),
+      'setManager',
+      ...(sponsorEnabled ? ['setSponsor'] : []),
     ],
     actions: actions,
   }
@@ -384,31 +432,29 @@ const Page = () => {
 
   return (
     <>
-      <CippHead title={pageTitle} />
-      <Box sx={{ py: 2 }}>
-        <CippDataTable
-          title="User Templates"
-          api={{ url: `/api/ListNewUserDefaults?includeAllTenants=false&tenantFilter=${userSettings.currentTenant}` }}
-          queryKey={`ListNewUserDefaults-${userSettings.currentTenant}`}
-          actions={actions}
-          offCanvas={offCanvas}
-          mobileCard={{ primary: 'templateName' }}
-          simpleColumns={[
-            'templateName',
-            'defaultForTenant',
-            'displayName',
-            'usernameFormat',
-            'usernameSpaceHandling',
-            'usageLocation',
-            'department',
-          ]}
-          cardButton={
-            <Button startIcon={<CippIcons.Add />} onClick={createDialog.handleOpen} sx={{ mr: 1 }}>
-              Add Template
-            </Button>
-          }
-        />
-      </Box>
+      <CippTablePage
+        title={pageTitle}
+        apiUrl="/api/ListNewUserDefaults"
+        apiData={{ includeAllTenants: false }}
+        queryKey={`ListNewUserDefaults-${userSettings.currentTenant}`}
+        actions={actions}
+        offCanvas={offCanvas}
+        mobileCard={{ primary: 'templateName' }}
+        simpleColumns={[
+          'templateName',
+          'defaultForTenant',
+          'displayName',
+          'usernameFormat',
+          'usernameSpaceHandling',
+          'usageLocation',
+          'department',
+        ]}
+        cardButton={
+          <Button startIcon={<CippIcons.Add />} onClick={createDialog.handleOpen} sx={{ mr: 1 }}>
+            Add Template
+          </Button>
+        }
+      />
 
       <CippApiDialog
         createDialog={createDialog}

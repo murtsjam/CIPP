@@ -31,6 +31,28 @@ export const licenseIncludesFilterFn = (row, columnId, filterValue) => {
   return otherFilters.some((selectedSkuId) => userSkuIds.includes(selectedSkuId));
 };
 
+export const licenseExcludesFilterFn = (row, columnId, filterValue) =>
+  !Array.isArray(filterValue) ||
+  filterValue.length === 0 ||
+  !licenseIncludesFilterFn(row, columnId, filterValue);
+
+// Compares the raw value, so the result never depends on how the cell text is formatted.
+export const booleanEqualsFilterFn = (row, columnId, filterValue) => {
+  const toBool = (value) => {
+    if (typeof value === "boolean") return value;
+    const text = String(value ?? "").toLowerCase();
+    if (text === "yes" || text === "true") return true;
+    if (text === "no" || text === "false") return false;
+    return null;
+  };
+  const raw = columnId.includes("@odata")
+    ? row.original?.[columnId]
+    : columnId.split(".").reduce((value, key) => value?.[key], row.original);
+  const expected = toBool(filterValue);
+  return expected !== null && toBool(raw) === expected;
+};
+booleanEqualsFilterFn.autoRemove = (value) => value === undefined || value === null || value === "";
+
 export const getCippFilterVariant = (providedColumnKeys, arg) => {
   // Back-compat + new options mode
   const isOptions =
@@ -93,6 +115,8 @@ export const getCippFilterVariant = (providedColumnKeys, arg) => {
         // string name (registered in CippDataTable's FILTER_FNS) so MRT can resolve a
         // "Filter Mode" label — an inline function here can't be looked up by name.
         filterFn: "licenseIncludes",
+        // the value is an array of SKU ids, which the text filter modes cannot handle
+        columnFilterModeOptions: ["licenseIncludes", "licenseExcludes"],
         filterSelectOptions: filterSelectOptions,
       };
     case "accountEnabled":
@@ -120,12 +144,26 @@ export const getCippFilterVariant = (providedColumnKeys, arg) => {
         filterFn: "includes",
       };
   }
+  // Arrays of objects render as the "N items" button (see the object branch in
+  // get-cipp-formatting), so sort them by item count. Arrays of strings render as chips
+  // and keep the default text sort. The first non-empty array in the sample decides,
+  // because the first row may well hold an empty array.
+  const arraySample = (values ?? [sampleValue]).find(
+    (v) => Array.isArray(v) && v.length > 0,
+  );
+  if (
+    arraySample &&
+    arraySample.every((item) => item !== null && typeof item === "object" && !Array.isArray(item))
+  ) {
+    return { sortingFn: "arrayLength" };
+  }
+
   //Type based filters
   if (typeOf === "boolean") {
     return {
       filterVariant: "select",
       sortingFn: "boolean",
-      filterFn: "equals",
+      filterFn: "booleanEquals",
       filterSelectOptions: ["Yes", "No"],
     };
   }

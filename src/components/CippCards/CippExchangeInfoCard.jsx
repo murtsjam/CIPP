@@ -31,12 +31,14 @@ export const CippExchangeInfoCard = (props) => {
     {
       // SMTP client auth is inverted: true = disabled (secure), false = enabled (risk),
       // null = unknown. Label spells out the state so a green chip isn't misread as "on".
+      // The backend fills an unset mailbox value from the tenant default and flags it inherited.
       name:
         exchangeData?.SmtpClientAuthenticationDisabled == null
           ? 'SMTP Unknown'
-          : exchangeData?.SmtpClientAuthenticationDisabled === false
-            ? 'SMTP Enabled'
-            : 'SMTP Disabled',
+          : (exchangeData?.SmtpClientAuthenticationDisabled === false
+              ? 'SMTP Enabled'
+              : 'SMTP Disabled') +
+            (exchangeData?.SmtpClientAuthenticationInherited ? ' (tenant default)' : ''),
       enabled: exchangeData?.SmtpClientAuthenticationDisabled === false,
       unknown: exchangeData?.SmtpClientAuthenticationDisabled == null,
       riskWhenEnabled: true,
@@ -120,7 +122,17 @@ export const CippExchangeInfoCard = (props) => {
                     {getCippFormatting(exchangeData?.BlockedForSpam, 'BlockedForSpam')}
                   </Typography>
                 </Grid>
-                <Grid size={{ xs: 12, md: 12 }}>
+                <Grid size={{ xs: 12, md: 4 }}>
+                  <Typography variant="inherit" gutterBottom sx={{
+                    color: "text.primary"
+                  }}>
+                    Focused Inbox:
+                  </Typography>
+                  <Typography variant="inherit">
+                    {getCippFormatting(exchangeData?.FocusedInbox, 'FocusedInbox')}
+                  </Typography>
+                </Grid>
+                <Grid size={{ xs: 12, md: 8 }}>
                   <Typography variant="inherit" gutterBottom sx={{
                     color: "text.primary"
                   }}>
@@ -175,40 +187,11 @@ export const CippExchangeInfoCard = (props) => {
                 let cleanAddress = ''
 
                 if (forwardingAddress) {
-                  // Handle array of forwarding addresses
-                  if (Array.isArray(forwardingAddress)) {
-                    cleanAddress = forwardingAddress
-                      .map((addr) =>
-                        typeof addr === 'string' ? addr.replace(/^smtp:/i, '') : String(addr)
-                      )
-                      .join(', ')
-                    // Check if any address has smtp: prefix (external) or contains @ (external email)
-                    forwardingType = forwardingAddress.some(
-                      (addr) =>
-                        (typeof addr === 'string' && addr.toLowerCase().startsWith('smtp:')) ||
-                        (typeof addr === 'string' && addr.includes('@'))
-                    )
-                      ? 'External'
-                      : 'Internal'
-                  }
-                  // Handle single string address
-                  else if (typeof forwardingAddress === 'string') {
-                    if (forwardingAddress.startsWith('smtp:')) {
-                      forwardingType = 'External'
-                      cleanAddress = forwardingAddress.replace(/^smtp:/i, '')
-                    } else if (forwardingAddress.includes('@')) {
-                      forwardingType = 'External'
-                      cleanAddress = forwardingAddress
-                    } else {
-                      forwardingType = 'Internal'
-                      cleanAddress = forwardingAddress
-                    }
-                  }
-                  // Fallback for other types
-                  else {
-                    forwardingType = 'Internal'
-                    cleanAddress = String(forwardingAddress)
-                  }
+                  // The backend resolves an internal forward to a UPN, so an '@' doesn't mean external
+                  forwardingType = exchangeData?.MailboxActionsData?.ForwardingSmtpAddress
+                    ? 'External'
+                    : 'Internal'
+                  cleanAddress = [].concat(forwardingAddress).map(String).join(', ')
                 }
 
                 return (

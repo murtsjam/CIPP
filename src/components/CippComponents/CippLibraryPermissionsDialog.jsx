@@ -18,6 +18,7 @@ import CippFormComponent from './CippFormComponent'
 import { ApiGetCall } from '../../api/ApiCall'
 import { useDialog } from '../../hooks/use-dialog'
 import { usePermissions } from '../../hooks/use-permissions'
+import { tenantScope } from '../../utils/tenant-selection'
 
 // Sentinel for "the site itself" in the scope picker. A site collection root web always holds its
 // own permissions, so it has no inheritance to manage - only assignments.
@@ -69,21 +70,21 @@ export const CippLibraryPermissionsDialog = ({
 
   const libraries = ApiGetCall({
     url: '/api/ListSiteLibraries',
-    data: { SiteId: siteId, SiteUrl: siteUrl, tenantFilter: tenant },
+    data: { SiteId: siteId, SiteUrl: siteUrl, ...tenantScope(tenant) },
     queryKey: `SiteLibraries-${siteId ?? siteUrl}`,
     waiting: isOpen && !!siteUrl,
   })
 
   const permissions = ApiGetCall({
     url: '/api/ListSitePermissions',
-    data: { SiteUrl: siteUrl, ListId: listId, tenantFilter: tenant },
+    data: { SiteUrl: siteUrl, ListId: listId, ...tenantScope(tenant) },
     queryKey: permissionsQueryKey,
     waiting: isOpen && !!siteUrl,
   })
 
   const roleDefinitions = ApiGetCall({
     url: '/api/ListSiteRoleDefinitions',
-    data: { SiteUrl: siteUrl, tenantFilter: tenant },
+    data: { SiteUrl: siteUrl, ...tenantScope(tenant) },
     queryKey: `SiteRoleDefinitions-${siteUrl}`,
     waiting: isOpen && !!siteUrl,
   })
@@ -115,7 +116,7 @@ export const CippLibraryPermissionsDialog = ({
 
   // Payload shared by every action on the current scope.
   const scopePayload = {
-    tenantFilter: tenant,
+    ...tenantScope(tenant),
     SiteUrl: siteUrl,
     ListId: listId,
     LibraryName: libraryName,
@@ -128,13 +129,18 @@ export const CippLibraryPermissionsDialog = ({
       ? ` ${libraryName} currently inherits its permissions from the site, so this will stop it inheriting and copy the current permissions across first.`
       : ''
 
+  const isBulk = (rows) => Array.isArray(rows) && rows.length > 1
+
   const actions = [
     {
       label: 'Change Permission Level',
       type: 'POST',
       icon: <CippIcons.Tune />,
       url: '/api/ExecSetLibraryPermission',
-      confirmText: `Set the permission level [Title] holds on ${scopeLabel}. Any other level they hold here is removed.${inheritanceWarning}`,
+      confirmText: (rows) =>
+        isBulk(rows)
+          ? `Set the permission level of the ${rows.length} selected users and groups on ${scopeLabel}. Any other level they hold here is removed.${inheritanceWarning}`
+          : `Set the permission level [Title] holds on ${scopeLabel}. Any other level they hold here is removed.${inheritanceWarning}`,
       condition: (assignment) => canWrite && !assignment.IsSystemManaged,
       relatedQueryKeys: [permissionsQueryKey],
       children: ({ formHook }) => (
@@ -150,14 +156,15 @@ export const CippLibraryPermissionsDialog = ({
         />
       ),
       customDataformatter: (actionRow, action, formData) => {
-        const assignment = Array.isArray(actionRow) ? actionRow[0] : actionRow
-        return {
+        // An array result is sent as one request per selected row.
+        const rows = Array.isArray(actionRow) ? actionRow : [actionRow]
+        return rows.map((assignment) => ({
           ...scopePayload,
           PrincipalId: assignment.PrincipalId,
           PrincipalName: assignment.Title,
           RoleDefinitionId: optionValue(formData.RoleDefinitionId),
           Mode: 'Replace',
-        }
+        }))
       },
       multiPost: false,
       allowResubmit: true,
@@ -167,18 +174,21 @@ export const CippLibraryPermissionsDialog = ({
       type: 'POST',
       icon: <CippIcons.Delete />,
       url: '/api/ExecRemoveLibraryPermission',
-      confirmText: `Remove [PermissionLevel] from [Title] on ${scopeLabel}?${inheritanceWarning}`,
+      confirmText: (rows) =>
+        isBulk(rows)
+          ? `Remove the ${rows.length} selected permissions on ${scopeLabel}?${inheritanceWarning}`
+          : `Remove [PermissionLevel] from [Title] on ${scopeLabel}?${inheritanceWarning}`,
       color: 'error',
       condition: (assignment) => canWrite && !assignment.IsSystemManaged,
       relatedQueryKeys: [permissionsQueryKey],
       customDataformatter: (actionRow) => {
-        const assignment = Array.isArray(actionRow) ? actionRow[0] : actionRow
-        return {
+        const rows = Array.isArray(actionRow) ? actionRow : [actionRow]
+        return rows.map((assignment) => ({
           ...scopePayload,
           PrincipalId: assignment.PrincipalId,
           PrincipalName: assignment.Title,
           RoleDefinitionId: assignment.RoleDefinitionId,
-        }
+        }))
       },
       multiPost: false,
     },
